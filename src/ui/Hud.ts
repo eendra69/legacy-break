@@ -1,0 +1,735 @@
+import { DISTRICT_INFO, combatTreasures, def, heroTotal, notorietyBonus, spotlightHolder, surgeReady, villainTotal } from '../rules/engine';
+import { ORIGINS } from '../rules/origins';
+import type { Action, GameState } from '../rules/types';
+import { cardBack, cardFace, cardFaceUrl, cardPicture, kindLabel } from '../view/cardArt';
+import { HERO_BY_ID, HEROES, heroUrl, type HeroLook, type HeroPick } from '../view/heroes';
+import { actionHandCard, actionLabel } from './actionText';
+
+export interface HudView {
+  /** Wait this long before the result window opens (the table plays the finale). */
+  finaleMs?: number;
+  state: GameState | null;
+  human: number;
+  legal: Action[];
+  waitingOn: number | null;
+  heroes: HeroPick[];
+}
+
+export interface HudCallbacks {
+  onAction(a: Action): void;
+  onStart(players: number, hero: HeroPick): void;
+  onDistrictHover(id: string | null): void;
+  onMenu(): void;
+}
+
+const $ = <T extends HTMLElement>(sel: string) => {
+  const el = document.querySelector<T>(sel);
+  if (!el) throw new Error(`Missing ${sel}`);
+  return el;
+};
+
+/** How much a hovered or opened hand card grows (matches --lift in styles.css). */
+const LIFT = 1.4;
+/** Milliseconds a combat total keeps beating after it changes. */
+const BEAT_MS = 900;
+
+/** Lore name, revealed only in the Final Showdown (shared universe with Halcyon). */
+const RIFT_TRUE_NAME = 'Augustus Kane';
+
+const PROLOGUE: { place: string; text: string }[] = [
+  { place: 'Halcyon City', text: 'The Wardens of Halcyon (Paragon, Solara, Nocturne and Valkyr) break Commander Rime’s ice siege at the Bridge. The Neon Vigil still burns. Halcyon holds.' },
+  { place: 'Malice Corp', text: 'Behind dark screens, Augustus Kane watches the sunrise over Halcyon and smiles. “My turn,” he whispers.' },
+  { place: 'Noblemure City · 10 years ago', text: 'Someone pays the Redline Gang to kill the city’s power. The adult hero league, and the Wardens who came to help, vanish stopping the attack. The press calls it Blackout Day.' },
+  { place: 'Today', text: 'The mastermind of Blackout Day, Colonel Rift, is still out there. Only teen heroes are left, and each of them wants to lead the next team.' },
+];
+
+function prologueHtml(): string {
+  return `<section class="prologue" aria-label="Prologue">
+    <p class="prologue-tag">Prologue · Neon Vigil</p>
+    ${PROLOGUE.map((p) => `<div class="prologue-page" hidden><b>${p.place}</b><p>${p.text}</p></div>`).join('')}
+    <div class="prologue-nav">
+      <button type="button" data-pro="prev" aria-label="Previous page">‹</button>
+      <span class="prologue-dots">${PROLOGUE.map(() => '<i></i>').join('')}</span>
+      <button type="button" data-pro="next" aria-label="Next page">›</button>
+    </div>
+  </section>`;
+}
+
+/** Log lines are written in the third person; turn "You fights" into "You fight". */
+const IRREGULAR: Record<string, string> = { is: 'are', has: 'have', tries: 'try' };
+export function secondPerson(line: string): string {
+  return line
+    .replace(/\bYou's\b/g, (_m, off: number) => (off === 0 ? 'Your' : 'your'))
+    .replace(/\bYou ([a-z]+)\b/g, (m, verb: string) => {
+      if (IRREGULAR[verb]) return `You ${IRREGULAR[verb]}`;
+      if (/(ches|shes|sses|xes)$/.test(verb)) return `You ${verb.slice(0, -2)}`;
+      if (/[^s]s$/.test(verb)) return `You ${verb.slice(0, -1)}`;
+      return m;
+    })
+    .replace(/([a-z,]) You\b/g, '$1 you');
+}
+
+function esc(t: string): string {
+  return t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+}
+
+/** DOM HUD. Reads state and legal actions; dispatches actions. Holds no game rules. */
+export class Hud {
+  private readonly players = $('#players');
+  private readonly banner = $('#banner');
+  private readonly combat = $('#combat');
+  private readonly actions = $('#actions');
+  private readonly hand = $('#hand');
+  private readonly menu = $('#card-menu');
+  private readonly modal = $('#modal');
+  private readonly logList = $('#log-list');
+  private readonly logPanel = $('#log');
+  private view: HudView = { state: null, human: 0, legal: [], waitingOn: null, heroes: [] };
+  private heroPick: HeroPick = { id: 'legacy', look: 'm' };
+  private revealedCombat = -1;
+  private revealTimer = 0;
+  private toastTimer = 0;
+  private prologuePage = 0;
+  private openCard: number | null = null;
+  private openChip: number | null = null;
+  private helpMenuOpen = false;
+  private playerCount = 4;
+  private calm = false;
+  /** Last totals shown in the combat panel, and the beats still playing on them. */
+  private totals: { hero: number; villain: number; winning: boolean } | null = null;
+  private beats: Partial<Record<'hero' | 'villain' | 'lead', { delta: number; at: number }>> = {};
+
+  constructor(private readonly cb: HudCallbacks) {
+    $('#log-toggle').addEventListener('click', () => this.logPanel.classList.toggle('open'));
+    document.addEventListener('pointerdown', (e) => {
+      const t = e.target as HTMLElement;
+      if (this.openCard !== null && !t.closest('#card-menu') && !t.closest('.hand-card')) this.closeMenu();
+    });
+    this.players.addEventListener('click', (e) => {
+      const chip = (e.target as HTMLElement).closest<HTMLElement>('.chip');
+      if (!chip) return;
+      const id = Number(chip.dataset.player);
+      this.openChip = this.openChip === id ? null : id;
+      for (const c of this.players.children) c.classList.toggle('open', c === chip && this.openChip === id);
+    });
+    $('#menu-btn').addEventListener('click', () => this.cb.onMenu());
+    window.addEventListener('keydown', (e) => {
+      if (document.querySelector('dialog[open]')) return; // the pause menu has its own keys
+      if (e.key === 'Escape' && !e.repeat) {
+        e.preventDefault(); // or the browser closes the menu with the same key press
+        if (this.openCard !== null) this.closeMenu();
+        else this.cb.onMenu();
+      }
+      if (e.key === ' ') {
+        const scope = this.modal.hidden ? this.actions : this.modal;
+        const def = scope.querySelector<HTMLButtonElement>('[data-default]');
+        if (def) {
+          e.preventDefault();
+          def.click();
+        }
+      }
+    });
+    this.showTitle();
+  }
+
+  setReducedMotion(on: boolean): void {
+    this.calm = on;
+    if (on) this.beats = {};
+    document.body.classList.toggle('calm', on);
+  }
+
+  /** Finish running hand and combat animations (test states). */
+  settle(): void {
+    for (const box of [this.hand, this.combat]) for (const a of box.getAnimations({ subtree: true })) a.finish();
+  }
+
+  // ------------------------------------------------------------ modal states
+
+  /** Wipe the last match off the screen. */
+  private clearMatch(): void {
+    this.view = { ...this.view, state: null, legal: [], waitingOn: null };
+    this.closeMenu();
+    this.combat.hidden = true;
+    this.totals = null;
+    this.beats = {};
+    this.revealedCombat = -1;
+    this.helpMenuOpen = false;
+    for (const el of [this.players, this.banner, this.actions, this.hand, this.logList]) el.replaceChildren();
+    for (const id of ['rift-reveal', 'reveal-toast']) document.getElementById(id)?.classList.remove('show');
+  }
+
+  showTitle(): void {
+    this.clearMatch();
+    this.modal.hidden = false;
+    this.modal.className = 'modal title';
+    this.modal.innerHTML = `
+      <div class="modal-card">
+        <p class="kicker">Noblemure City · 10 years after Blackout Day</p>
+        <h1>LEGACY<span>BREAK</span></h1>
+        ${prologueHtml()}
+        <p class="lede">The Hero Oversight Commission (HOC) will appoint one new Team Leader.
+        Defeat supervillains, climb to Hero Rank 10, then win the Final Showdown before your rivals do.</p>
+        <p class="pick-label">Choose your candidate</p>
+        <div class="hero-pick" role="radiogroup" aria-label="Hero candidate">${HEROES.map(
+          (h) => `<button type="button" role="radio" data-hero="${h.id}" title="${esc(h.blurb)}">
+            <img alt="" src="${heroUrl({ id: h.id, look: this.heroPick.look })}" /><b>${h.letter}</b><small>${esc(h.title)}</small></button>`,
+        ).join('')}</div>
+        <div class="license" id="hero-license" aria-live="polite"></div>
+        <div class="seg" role="radiogroup" aria-label="Hero version">
+          <button type="button" data-look="m" role="radio">Male</button>
+          <button type="button" data-look="f" role="radio">Female</button>
+        </div>
+        <div class="seg" role="radiogroup" aria-label="Number of players">
+          <button type="button" data-count="3" role="radio">3 players</button>
+          <button type="button" data-count="4" role="radio">4 players</button>
+        </div>
+        <p class="hint">You play against bots. Click a card in your hand to play it; Space = main action, Esc = pause.</p>
+        <div class="title-bar">
+          <button type="button" class="primary big" id="start-btn" data-default>Start Match</button>
+          <button type="button" id="settings-btn">Settings</button>
+        </div>
+      </div>`;
+    const seg = this.modal.querySelectorAll<HTMLButtonElement>('[data-count]');
+    const mark = () => seg.forEach((b) => b.setAttribute('aria-checked', String(Number(b.dataset.count) === this.playerCount)));
+    seg.forEach((b) =>
+      b.addEventListener('click', () => {
+        this.playerCount = Number(b.dataset.count);
+        mark();
+      }),
+    );
+    mark();
+    const heroBtns = this.modal.querySelectorAll<HTMLButtonElement>('[data-hero]');
+    const lookBtns = this.modal.querySelectorAll<HTMLButtonElement>('[data-look]');
+    const markHero = () => {
+      heroBtns.forEach((b) => {
+        b.setAttribute('aria-checked', String(b.dataset.hero === this.heroPick.id));
+        b.querySelector('img')!.src = heroUrl({ id: b.dataset.hero as HeroPick['id'], look: this.heroPick.look });
+      });
+      lookBtns.forEach((b) => b.setAttribute('aria-checked', String(b.dataset.look === this.heroPick.look)));
+      const h = HERO_BY_ID[this.heroPick.id];
+      const o = ORIGINS[this.heroPick.id];
+      $('#hero-license').innerHTML = `<span class="lic-tag">HOC Hero License · Candidate ${h.letter}</span>
+        <b>${esc(h.title)}</b><em>${esc(h.blurb)}</em>
+        <p><strong>${esc(o.ability)}:</strong> ${esc(o.text)}</p>`;
+    };
+    heroBtns.forEach((b) => b.addEventListener('click', () => { this.heroPick = { ...this.heroPick, id: b.dataset.hero as HeroPick['id'] }; markHero(); }));
+    lookBtns.forEach((b) => b.addEventListener('click', () => { this.heroPick = { ...this.heroPick, look: b.dataset.look as HeroLook }; markHero(); }));
+    markHero();
+    this.wirePrologue();
+    $('#settings-btn').addEventListener('click', () => this.cb.onMenu());
+    $('#start-btn').addEventListener('click', () => this.cb.onStart(this.playerCount, this.heroPick));
+  }
+
+  private wirePrologue(): void {
+    const box = this.modal.querySelector<HTMLElement>('.prologue');
+    if (!box) return;
+    const pages = box.querySelectorAll<HTMLElement>('.prologue-page');
+    const dots = box.querySelectorAll<HTMLElement>('.prologue-dots i');
+    const show = (i: number) => {
+      this.prologuePage = (i + pages.length) % pages.length;
+      pages.forEach((p, k) => (p.hidden = k !== this.prologuePage));
+      dots.forEach((d, k) => d.classList.toggle('on', k === this.prologuePage));
+    };
+    box.querySelector('[data-pro="prev"]')!.addEventListener('click', () => show(this.prologuePage - 1));
+    box.querySelector('[data-pro="next"]')!.addEventListener('click', () => show(this.prologuePage + 1));
+    show(this.prologuePage);
+  }
+
+  /** Final Showdown: Colonel Rift's mask cracks and his real name comes out. */
+  private showRiftReveal(): void {
+    let el = document.getElementById('rift-reveal');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'rift-reveal';
+      el.setAttribute('role', 'status');
+      $('#ui').append(el);
+    }
+    el.innerHTML = `
+      <p class="kicker">Breaking: the mask cracks</p>
+      <h2>COLONEL RIFT IS <span>${RIFT_TRUE_NAME.toUpperCase()}</span></h2>
+      <p>The former head of Malice Corp. Ten years ago he watched Halcyon hold, whispered “My turn”, and planned Blackout Day.</p>`;
+    el.classList.remove('show');
+    void el.offsetWidth;
+    el.classList.add('show');
+    window.clearTimeout(this.revealTimer);
+    this.revealTimer = window.setTimeout(() => el!.classList.remove('show'), 5300);
+  }
+
+  hideModal(): void {
+    this.modal.hidden = true;
+    this.modal.innerHTML = '';
+  }
+
+  private showGameOver(s: GameState): void {
+    const w = s.players[s.winner!];
+    const youWon = s.winner === this.view.human;
+    this.modal.hidden = false;
+    this.modal.className = `modal over ${youWon ? 'win' : 'lose'}`;
+    this.modal.style.setProperty('--finale', `${this.view.finaleMs ?? 0}ms`);
+    const ranks = [...s.players].sort((a, b) => b.rank - a.rank);
+    this.modal.innerHTML = `
+      <div class="modal-card">
+        <p class="kicker">${youWon ? 'The HOC has decided' : 'Breaking news'}</p>
+        <h2>${youWon ? 'You are the new Team Leader!' : `${esc(w.name)} becomes Team Leader`}</h2>
+        <ol class="standings">${ranks
+          .map((p) => `<li class="${p.id === s.winner ? 'winner' : ''}"><span>${esc(p.name)}</span><b>Rank ${p.rank}</b></li>`)
+          .join('')}</ol>
+        <p class="hint">${s.turn} turns played.</p>
+        <button type="button" class="primary big" id="again-btn" data-default>Play again</button>
+      </div>`;
+    $('#again-btn').addEventListener('click', () => this.cb.onStart(s.players.length, this.heroPick));
+  }
+
+  /** Relay or Recon Unit (Scout Ahead): choose which of the top Alarm cards to answer. */
+  private showPeek(s: GameState): void {
+    const p = s.players[s.active];
+    const ally = p.ally !== null && (def(s, p.ally).peekAlarm ?? 0) > 1 ? def(s, p.ally).name : null;
+    const unit = p.unit !== null && def(s, p.unit).unit === 'recon' ? def(s, p.unit).name : null;
+    const scouts = [ally, unit].filter(Boolean).join(' and ') || 'Your team';
+    const others = s.peek!.length > 2 ? 'The others go' : 'The other goes';
+    this.modal.hidden = false;
+    this.modal.className = 'modal loot';
+    this.modal.innerHTML = `
+      <div class="modal-card">
+        <p class="kicker">${esc(scouts)} ${ally && unit ? 'scout' : 'scouts'} ahead</p>
+        <h2>Pick the emergency call</h2>
+        <p class="lede">You answer one. ${others} to the bottom of the Alarm deck.</p>
+        <div class="loot-pile">${s.peek!
+          .map((uid) => {
+            const d = def(s, uid);
+            return `<button type="button" class="loot-card" data-uid="${uid}" title="${esc(`${d.name}: ${d.text}`)}"><img alt="${esc(d.name)}" src="${cardFaceUrl(d.id)}" draggable="false"></button>`;
+          })
+          .join('')}</div>
+      </div>`;
+    this.modal.querySelectorAll<HTMLButtonElement>('[data-uid]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const a = this.view.legal.find((x) => x.t === 'peekPick' && x.uid === Number(b.dataset.uid));
+        if (a) this.cb.onAction(a);
+      }),
+    );
+    (this.modal.querySelector('.loot-card') as HTMLButtonElement | null)?.setAttribute('data-default', '');
+  }
+
+  /** ECHO-9: a card only you get to see, shown for a few seconds. */
+  showReveal(s: GameState, target: number, uid: number): void {
+    let el = document.getElementById('reveal-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'reveal-toast';
+      el.setAttribute('role', 'status');
+      $('#ui').append(el);
+    }
+    const d = def(s, uid);
+    el.innerHTML = `<small>Only you see this · ${esc(s.players[target].name)} holds</small><img alt="${esc(d.name)}" src="${cardFaceUrl(d.id)}"><b>${esc(d.name)}</b>`;
+    el.classList.add('show');
+    window.clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => el!.classList.remove('show'), 4500);
+  }
+
+  private showLootPick(s: GameState): void {
+    const l = s.loot!;
+    const from = s.players[l.from];
+    const order = l.queue.map((pid) => (pid === this.view.human ? 'You' : esc(s.players[pid].name))).join(' → ');
+    this.modal.hidden = false;
+    this.modal.className = 'modal loot';
+    this.modal.innerHTML = `
+      <div class="modal-card">
+        <p class="kicker">KO · open pile</p>
+        <h2>${esc(from.name)} is down. Take one card.</h2>
+        <p class="lede">Pick order: ${order}. Cards nobody takes go to the discard.</p>
+        <div class="loot-pile">${l.pile
+          .map((uid) => {
+            const d = def(s, uid);
+            return `<button type="button" class="loot-card" data-uid="${uid}" title="${esc(`${d.name}: ${d.text}`)}"><img alt="${esc(d.name)}" src="${cardFaceUrl(d.id)}" draggable="false"></button>`;
+          })
+          .join('')}</div>
+      </div>`;
+    this.modal.querySelectorAll<HTMLButtonElement>('[data-uid]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const a = this.view.legal.find((x) => x.t === 'lootPick' && x.uid === Number(b.dataset.uid));
+        if (a) this.cb.onAction(a);
+      }),
+    );
+    (this.modal.querySelector('.loot-card') as HTMLButtonElement | null)?.setAttribute('data-default', '');
+  }
+
+  private showHelpRequest(s: GameState): void {
+    const h = s.help!;
+    const from = s.players[h.from];
+    this.modal.hidden = false;
+    this.modal.className = 'modal ask';
+    this.modal.innerHTML = `
+      <div class="modal-card">
+        <p class="kicker">Request for help</p>
+        <h2>${esc(from.name)} asks you to join the fight</h2>
+        <p class="lede">Heroes ${heroTotal(s)} vs villains ${villainTotal(s)}. Reward: <b>${h.share}</b> of ${combatTreasures(s)} loot cards (you pick first). You do not gain a Rank.</p>
+        <div class="row">
+          <button type="button" class="primary" data-help="1">Help</button>
+          <button type="button" data-help="0" data-default>Refuse</button>
+        </div>
+      </div>`;
+    this.modal.querySelectorAll<HTMLButtonElement>('[data-help]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const a = this.view.legal.find((x) => x.t === 'answerHelp' && x.accept === (b.dataset.help === '1'));
+        if (a) this.cb.onAction(a);
+      }),
+    );
+  }
+
+  // ------------------------------------------------------------ render
+
+  render(view: HudView): void {
+    this.view = view;
+    const s = view.state;
+    if (!s) return;
+    // the unmasking banner must not cover the last blow of a quick showdown
+    if (!s.combat) document.getElementById('rift-reveal')?.classList.remove('show');
+    if (s.phase === 'gameOver') this.showGameOver(s);
+    else if (s.phase === 'helpRequest' && s.help!.to === view.human) this.showHelpRequest(s);
+    else if (s.phase === 'looting' && s.loot!.queue[0] === view.human) this.showLootPick(s);
+    else if (s.phase === 'peek' && s.active === view.human) this.showPeek(s);
+    else if (!this.modal.classList.contains('title')) this.hideModal();
+    this.renderPlayers(s);
+    this.renderBanner(s);
+    this.renderCombat(s);
+    this.renderActions(s);
+    this.renderHand(s);
+    this.renderLog(s);
+    if (this.openCard !== null) this.renderMenu(s);
+  }
+
+  private renderPlayers(s: GameState): void {
+    const holder = spotlightHolder(s);
+    this.players.innerHTML = s.players
+      .map((p) => {
+        const badges: string[] = [];
+        if (p.id === s.active && s.phase !== 'gameOver') badges.push('<i class="b turn">Turn</i>');
+        if (p.id === holder) badges.push('<i class="b spot">Spotlight</i>');
+        if (p.finalist) badges.push('<i class="b fin">Finalist</i>');
+        if (p.ko) badges.push('<i class="b ko">KO</i>');
+        if (s.combat?.helper === p.id) badges.push('<i class="b help">Helping</i>');
+        const hero = this.view.heroes[p.id];
+        const meter = Array.from({ length: 10 }, (_, i) => `<span class="${i < p.rank ? 'on' : ''}"></span>`).join('');
+        const ally = p.ally !== null ? def(s, p.ally).name : '—';
+        const unit = p.unit !== null ? def(s, p.unit).name : '—';
+        return `<div class="chip ${p.id === this.view.human ? 'me' : ''} ${p.id === s.active ? 'active' : ''} ${p.id === this.view.waitingOn ? 'thinking' : ''} ${p.id === this.openChip ? 'open' : ''}" data-player="${p.id}">
+          ${hero ? `<img class="avatar ${p.side}" alt="" title="${esc(HERO_BY_ID[hero.id].title)}" src="${heroUrl(hero)}" />` : ''}
+          <div class="chip-top"><b class="name">${esc(p.name)}</b><span class="rank">R<em>${p.rank}</em></span></div>
+          <div class="meter" aria-label="Hero Rank ${p.rank} of 10">${meter}</div>
+          <div class="chip-line"><span class="hand-count" title="Cards in hand">${p.hand.length}</span><div class="badges">${badges.join('')}</div></div>
+          <div class="chip-more">
+            ${p.origin ? `<div class="chip-ability" title="${esc(ORIGINS[p.origin].text)}">★ ${esc(ORIGINS[p.origin].ability)}</div>` : ''}
+            <div class="chip-meta"><span>Unit: ${esc(unit)}</span><span>Ally: ${esc(ally)}</span><span class="side ${p.side}">${p.side === 'hero' ? 'Hero Mode' : 'Secret Identity'}</span></div>
+          </div>
+        </div>`.replace('class="chip ', `class="chip ${hero ? 'has-hero ' : ''}`);
+      })
+      .join('');
+  }
+
+  private renderBanner(s: GameState): void {
+    const me = this.view.human;
+    const actor = this.view.waitingOn;
+    let text = '';
+    let tone = 'info';
+    if (s.phase === 'gameOver') text = 'Match over';
+    else if (actor === me) {
+      tone = 'you';
+      if (s.phase === 'main') text = s.players[me].finalist ? 'The Final Showdown awaits. Gear up, then face Colonel Rift.' : 'Your turn: gear up, then pick a district for the emergency call.';
+      else if (s.phase === 'troubleOrLoot') text = 'No villain showed up. Fight one from your hand or search the area.';
+      else if (s.phase === 'postTurn') text = 'Sort out your gear, then end your turn.';
+      else if (s.phase === 'combat' && s.combat!.stage === 'flee') text = 'You lost the fight. Try to escape!';
+      else if (s.phase === 'combat') text = s.active === me ? 'Combat! Play cards, ask for help, or continue.' : `Response window: hinder or help ${s.players[s.active].name}?`;
+      else if (s.phase === 'helpRequest') text = 'Someone is asking for your help.';
+      else if (s.phase === 'looting') text = `${s.players[s.loot!.from].name} is KO! Take one card from the pile.`;
+      else if (s.phase === 'charity') {
+        const n = s.players[me].hand.length - s.config.handLimit;
+        const to = s.charity!.recipients.map((r) => s.players[r].name);
+        text = `Hand limit: pick ${n} card${n === 1 ? '' : 's'} to ${to.length ? `give to ${to.join(' & ')}` : 'discard'}.`;
+      }
+    } else if (actor !== null) {
+      text =
+        s.phase === 'looting'
+          ? `${s.players[actor].name} is looting ${s.players[s.loot!.from].name}'s cards…`
+          : `${s.players[actor].name} is ${s.phase === 'combat' ? 'responding' : s.phase === 'charity' ? 'sharing extra cards' : 'acting'}…`;
+    }
+    this.banner.textContent = text;
+    this.banner.dataset.tone = tone;
+  }
+
+  private renderCombat(s: GameState): void {
+    const c = s.combat;
+    const opening = this.combat.hidden && !!c;
+    this.combat.hidden = !c;
+    if (!c) {
+      this.totals = null;
+      this.beats = {};
+      return;
+    }
+    const h = heroTotal(s);
+    const v = villainTotal(s);
+    const names = c.villains
+      .map((x) => (x.uid === s.bossUid ? `${esc(def(s, x.uid).name)} <em class="unmasked">${RIFT_TRUE_NAME}</em>` : esc(def(s, x.uid).name)))
+      .join(' + ');
+    if (c.isShowdown && this.revealedCombat !== s.turn) {
+      this.revealedCombat = s.turn;
+      this.showRiftReveal();
+    }
+    const district = s.district && !c.isShowdown ? DISTRICT_INFO[s.district].name : c.isShowdown ? 'Final Showdown' : '';
+    const heroes = [s.players[s.active].name, ...(c.helper !== null ? [s.players[c.helper].name] : [])].map(esc).join(' + ');
+    const surge = surgeReady(s) && h <= v && v - h <= s.config.surgeMargin;
+    const winning = h > v || surge;
+    this.combat.className = `${c.isShowdown ? 'showdown' : ''} ${winning ? 'winning' : 'losing'}`;
+    this.combat.innerHTML = `
+      <div class="side hero"><small>${heroes}</small><strong data-testid="hero-total">${h}</strong></div>
+      <div class="vs"><span>${winning ? 'AHEAD' : 'BEHIND'}</span><em>vs</em><small>${esc(district)}</small>${
+        notorietyBonus(s) ? `<small class="notoriety" title="Villains hit harder as your Rank rises (max +${s.config.notorietyCap}).">Notoriety +${notorietyBonus(s)}</small>` : ''
+      }${
+        surge ? `<small class="surge" title="${esc(ORIGINS.awakened.text)}">Unstable Surge wins it</small>` : ''
+      }</div>
+      <div class="side villain"><small>${names}</small><strong data-testid="villain-total">${v}</strong></div>
+      <div class="combat-foot">${
+        c.stage === 'flee'
+          ? 'Escape: Action Die 5+ succeeds'
+          : `Loot ${combatTreasures(s)} · tie = loss · waiting on ${c.priority === this.view.human ? 'you' : esc(s.players[c.priority].name)}`
+      }</div>`;
+    this.beatTotals(h, v, winning);
+    if (opening && !this.calm) {
+      this.combat.animate([{ scale: 0.5, opacity: 0 }, { scale: 1.07, opacity: 1, offset: 0.65 }, { scale: 1 }], { duration: 320, easing: 'ease-out' });
+    }
+  }
+
+  /**
+   * Totals jump and show the change (+5) when a card lands. The panel is rebuilt on every
+   * engine step, so beats are kept by start time and picked up where they were.
+   */
+  private beatTotals(hero: number, villain: number, winning: boolean): void {
+    const now = performance.now();
+    const was = this.totals;
+    this.totals = { hero, villain, winning };
+    if (was && !this.calm) {
+      if (hero !== was.hero) this.beats.hero = { delta: hero - was.hero, at: now };
+      if (villain !== was.villain) this.beats.villain = { delta: villain - was.villain, at: now };
+      if (winning !== was.winning) this.beats.lead = { delta: 0, at: now };
+    }
+    const play = (el: Element, at: number, frames: Keyframe[], duration: number) => {
+      if (now - at < duration) el.animate(frames, { duration, easing: 'ease-out', fill: 'forwards' }).currentTime = now - at;
+    };
+    for (const side of ['hero', 'villain'] as const) {
+      const beat = this.beats[side];
+      if (!beat || now - beat.at >= BEAT_MS) continue;
+      const box = this.combat.querySelector(`.side.${side}`)!;
+      play(box.querySelector('strong')!, beat.at, [{ scale: 1 }, { scale: 1.55, offset: 0.2 }, { scale: 0.92, offset: 0.55 }, { scale: 1 }], 420);
+      const chip = document.createElement('i');
+      chip.className = 'beat';
+      chip.setAttribute('aria-hidden', 'true'); // the total itself is announced
+      chip.textContent = `${beat.delta > 0 ? '+' : '−'}${Math.abs(beat.delta)}`;
+      box.append(chip);
+      play(chip, beat.at, [{ scale: 0.3, opacity: 0 }, { scale: 1.25, opacity: 1, offset: 0.16 }, { scale: 1, opacity: 1, offset: 0.75 }, { scale: 1, opacity: 0 }], BEAT_MS);
+    }
+    const lead = this.beats.lead;
+    if (lead) play(this.combat.querySelector('.vs span')!, lead.at, [{ scale: 2.2, rotate: '-12deg', opacity: 0 }, { scale: 0.9, opacity: 1, offset: 0.5 }, { scale: 1 }], 360);
+  }
+
+  private button(a: Action, s: GameState, opts: { primary?: boolean; isDefault?: boolean; label?: string } = {}): HTMLButtonElement {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = opts.label ?? actionLabel(s, a);
+    b.dataset.action = a.t;
+    if (opts.primary) b.classList.add('primary');
+    if (opts.isDefault) b.dataset.default = '';
+    if (a.t === 'kick' && a.district) {
+      b.dataset.district = a.district;
+      b.addEventListener('pointerenter', () => this.cb.onDistrictHover(a.district!));
+      b.addEventListener('pointerleave', () => this.cb.onDistrictHover(null));
+    }
+    b.addEventListener('click', () => this.cb.onAction(a));
+    return b;
+  }
+
+  private renderActions(s: GameState): void {
+    this.actions.innerHTML = '';
+    if (this.view.waitingOn !== this.view.human || s.phase === 'helpRequest') return;
+    const legal = this.view.legal;
+    const bar = legal.filter((a) => actionHandCard(s, a) === null || (a.t === 'flee' && a.method === 'bomb'));
+    const groups: HTMLElement[] = [];
+    const group = (title: string, cls = '') => {
+      const g = document.createElement('div');
+      g.className = `group ${cls}`;
+      if (title) {
+        const t = document.createElement('span');
+        t.className = 'group-title';
+        t.textContent = title;
+        g.append(t);
+      }
+      groups.push(g);
+      return g;
+    };
+
+    const kicks = bar.filter((a) => a.t === 'kick');
+    if (kicks.length) {
+      const g = group('', 'kicks');
+      kicks.forEach((a, i) => g.append(this.button(a, s, { primary: true, isDefault: i === 0 })));
+    }
+    const flee = bar.filter((a) => a.t === 'flee');
+    if (flee.length) {
+      const g = group('Escape');
+      flee.forEach((a) => g.append(this.button(a, s, { primary: a.method === 'roll', isDefault: a.method === 'roll' })));
+    }
+    const asks = bar.filter((a) => a.t === 'askHelp');
+    const pass = bar.find((a) => a.t === 'pass');
+    if (pass) {
+      const g = group('');
+      const label = s.active === this.view.human ? 'Resolve combat' : 'Let it be (continue)';
+      g.append(this.button(pass, s, { primary: true, isDefault: true, label }));
+      if (asks.length) {
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.textContent = this.helpMenuOpen ? 'Close' : 'Ask for help…';
+        toggle.addEventListener('click', () => {
+          this.helpMenuOpen = !this.helpMenuOpen;
+          this.renderActions(s);
+        });
+        g.append(toggle);
+        if (this.helpMenuOpen) {
+          const hg = group('Ask for help · reward in loot cards', 'help');
+          asks.forEach((a) => hg.append(this.button(a, s)));
+        }
+      }
+    } else this.helpMenuOpen = false;
+    const loot = bar.find((a) => a.t === 'loot');
+    if (loot) {
+      const g = group('');
+      g.append(this.button(loot, s, { primary: true, isDefault: true }));
+      if (legal.some((a) => a.t === 'fightFromHand')) {
+        const hint = document.createElement('span');
+        hint.className = 'hint';
+        hint.textContent = 'or click a villain in your hand';
+        g.append(hint);
+      }
+    }
+    const misc = bar.filter((a) => ['equip', 'flipSide', 'sell', 'scan', 'passSpotlight'].includes(a.t));
+    if (misc.length) {
+      const g = group('', 'misc');
+      misc.forEach((a) => g.append(this.button(a, s)));
+    }
+    const end = bar.find((a) => a.t === 'endTurn');
+    if (end) {
+      const g = group('');
+      g.append(this.button(end, s, { primary: true, isDefault: true }));
+    }
+    this.actions.append(...groups);
+  }
+
+  private renderHand(s: GameState): void {
+    const me = s.players[this.view.human];
+    const playable = new Set(this.view.legal.map((a) => actionHandCard(s, a)).filter((x): x is number => x !== null));
+    const key = (uid: number) => `${uid}:${s.cards[uid]}`;
+    const wanted = new Set(me.hand.map(key));
+    // cards that stay keep their element, so hover, focus and running flips survive a redraw
+    const kept = new Map<string, { el: HTMLElement; x: number }>();
+    for (const el of [...this.hand.children] as HTMLElement[]) {
+      if (el.dataset.key && wanted.has(el.dataset.key)) kept.set(el.dataset.key, { el, x: el.offsetLeft });
+      else el.remove();
+    }
+    if (me.hand.length === 0) {
+      this.hand.innerHTML = `<p class="empty">${me.ko ? 'KO: you are back on your next turn.' : 'Your hand is empty.'}</p>`;
+      return;
+    }
+    const n = me.hand.length;
+    const half = Math.max(1, (n - 1) / 2);
+    let dealt = 0;
+    me.hand.forEach((uid, i) => {
+      const el = kept.get(key(uid))?.el ?? this.handCard(s, uid, dealt++);
+      const t = (i - (n - 1) / 2) / half; // -1 at the left edge of the fan, 1 at the right
+      el.style.setProperty('--tilt', `${(t * Math.min(8, n * 1.1)).toFixed(2)}deg`);
+      el.style.setProperty('--raise', `${((1 - t * t) * Math.min(12, n * 1.5)).toFixed(1)}px`);
+      el.classList.toggle('playable', playable.has(uid));
+      if (this.hand.children[i] !== el) this.hand.insertBefore(el, this.hand.children[i] ?? null);
+    });
+    if (this.calm) return;
+    for (const { el, x } of kept.values()) {
+      const dx = x - el.offsetLeft;
+      if (dx) el.animate([{ translate: `${dx}px 0` }, { translate: '0 0' }], { duration: 220, easing: 'ease-out' });
+    }
+  }
+
+  /** A hand card: fixed hit area outside, tilted and lifted card inside, flipped in from its back. */
+  private handCard(s: GameState, uid: number, order: number): HTMLButtonElement {
+    const d = def(s, uid);
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'hand-card';
+    b.dataset.uid = String(uid);
+    b.dataset.key = `${uid}:${s.cards[uid]}`;
+    b.setAttribute('aria-label', `${d.name}, ${kindLabel(d)}. ${d.text}`);
+    b.innerHTML = '<span class="lift"><span class="flip"></span></span>';
+    const flip = b.querySelector<HTMLElement>('.flip')!;
+    flip.append(cardPicture(cardFace(d.id)));
+    if (!this.calm) {
+      const back = cardPicture(cardBack(d.deck));
+      back.className = 'back';
+      flip.append(back);
+      flip.classList.add('dealt');
+      flip.style.animationDelay = `${order * 55}ms`;
+    }
+    flip.addEventListener('animationend', () => {
+      flip.classList.remove('dealt');
+      flip.querySelector('.back')?.remove();
+    });
+    b.addEventListener('click', (e) => {
+      if (e.detail > 0) b.blur(); // a mouse or touch pick must not leave the card lifted by keyboard focus
+      if (this.openCard === uid) this.closeMenu();
+      else {
+        this.openCard = uid;
+        this.renderMenu(this.view.state!);
+      }
+    });
+    return b;
+  }
+
+  private renderMenu(s: GameState): void {
+    const uid = this.openCard!;
+    const me = s.players[this.view.human];
+    if (!me.hand.includes(uid)) return this.closeMenu();
+    const d = def(s, uid);
+    const acts = this.view.legal.filter((a) => actionHandCard(s, a) === uid);
+    this.menu.hidden = false;
+    this.menu.innerHTML = `<div class="menu-head"><b>${esc(d.name)}</b><small>${esc(kindLabel(d))}</small><p>${esc(d.text)}</p></div>`;
+    const list = document.createElement('div');
+    list.className = 'menu-actions';
+    if (!acts.length) {
+      const p = document.createElement('p');
+      p.className = 'hint';
+      p.textContent = this.view.waitingOn === this.view.human ? 'Cannot be played right now.' : 'Wait for your turn or a response window.';
+      list.append(p);
+    }
+    for (const a of acts) {
+      const b = this.button(a, s);
+      b.addEventListener('click', () => this.closeMenu());
+      list.append(b);
+    }
+    this.menu.append(list);
+    const el = this.hand.querySelector<HTMLElement>(`[data-uid="${uid}"]`);
+    if (el) {
+      const r = el.getBoundingClientRect();
+      const mw = Math.min(300, window.innerWidth - 16);
+      this.menu.style.width = `${mw}px`;
+      this.menu.style.left = `${Math.max(8, Math.min(window.innerWidth - mw - 8, r.left + r.width / 2 - mw / 2))}px`;
+      this.menu.style.bottom = `${window.innerHeight - r.bottom + r.height * LIFT + 18}px`;
+    }
+    for (const c of this.hand.children) c.classList.toggle('selected', c === el);
+  }
+
+  private closeMenu(): void {
+    this.openCard = null;
+    this.menu.hidden = true;
+    this.menu.innerHTML = '';
+    this.hand.querySelector('.selected')?.classList.remove('selected');
+  }
+
+  private renderLog(s: GameState): void {
+    const items = s.log.slice(-12);
+    this.logList.innerHTML = items.map((t) => `<li class="${t.startsWith('—') ? 'turn' : ''}">${esc(secondPerson(t))}</li>`).join('');
+    this.logList.scrollTop = this.logList.scrollHeight;
+  }
+}

@@ -1,0 +1,1830 @@
+:root {
+  --glass: rgba(255, 255, 255, 0.94);
+  --glass-2: #ffffff;
+  --line: #101828;
+  --alarm: #e8283c;
+  --arsenal: #1d6fe0;
+  --gold: #ffc21a;
+  --ink: #101828;
+  --muted: #4a5874;
+  --ok: #12a150;
+  --pop: 4px 4px 0 #101828;
+  --cut: 10px;
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --card-w: 104px;
+  color: var(--ink);
+  background: #7cc6ff;
+  font-family: "Comic Neue", "Comic Sans MS", "Segoe UI", sans-serif;
+  font-weight: 700;
+  --title-font: "Bangers", Impact, "Arial Black", sans-serif;
+  font-synthesis: none;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  min-width: 320px;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+#game-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+#ui {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+#ui button,
+#ui .hand-card,
+#log,
+#card-menu,
+.modal {
+  pointer-events: auto;
+}
+
+/* ---------------------------------------------------------------- buttons */
+
+button {
+  font: inherit;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+#ui button:not(.hand-card) {
+  min-height: 40px;
+  padding: 8px 16px;
+  border: 2px solid var(--line);
+  background: var(--glass-2);
+  box-shadow: 3px 3px 0 #101828;
+  clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut));
+  font-weight: 650;
+  font-size: 14px;
+  letter-spacing: 0.01em;
+  transition: background 0.15s, transform 0.08s;
+}
+
+#ui button:not(.hand-card):hover {
+  background: #e6f2ff;
+}
+
+#ui button:not(.hand-card):active {
+  transform: translateY(1px);
+}
+
+#ui button:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+#ui button.primary {
+  background: linear-gradient(180deg, #ffe066, #ffb800);
+  color: #101828;
+  border-color: #101828;
+  font-weight: 800;
+}
+
+#ui button.primary:hover {
+  background: linear-gradient(180deg, #fff09a, #ffc93a);
+}
+
+#actions .kicks button.primary {
+  background: linear-gradient(180deg, #3d9cff, #1452c8);
+  color: #ffffff;
+  border-color: #101828;
+}
+
+#actions .kicks button.primary:hover {
+  background: linear-gradient(180deg, #62b1ff, #1d6fe0);
+}
+
+/* ---------------------------------------------------------------- players */
+
+#players {
+  position: absolute;
+  top: calc(10px + var(--safe-t));
+  left: calc(10px + var(--safe-l));
+  right: calc(384px + var(--safe-r));
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.chip {
+  position: relative;
+  width: 196px;
+  padding: 8px 10px 7px;
+  background: var(--glass);
+  border: 2px solid var(--line);
+  box-shadow: var(--pop);
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%);
+}
+
+.chip.active {
+  background: #fff6cc;
+  box-shadow: inset 0 4px 0 var(--gold), var(--pop);
+}
+
+.chip.me .name::after {
+  content: none;
+  color: var(--alarm);
+  font-weight: 700;
+  font-size: 11px;
+}
+
+.chip.thinking::before {
+  content: "";
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--gold);
+  animation: blink 0.8s infinite alternate;
+}
+
+@keyframes blink {
+  to {
+    opacity: 0.2;
+  }
+}
+
+.chip-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.chip .name {
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chip .rank {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.chip .rank em {
+  font-style: normal;
+  color: var(--arsenal);
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.meter {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 2px;
+  margin: 5px 0 4px;
+}
+
+.meter span {
+  height: 6px;
+  background: #d5deea;
+  transform: skewX(-20deg);
+}
+
+.meter span.on {
+  background: var(--gold);
+  box-shadow: inset 0 0 0 1px #b07c00;
+}
+
+.chip-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.chip-meta span {
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hand-count::before {
+  content: "▮ ";
+  color: var(--arsenal);
+}
+
+.side.civilian {
+  color: #6a3fd0;
+}
+
+.badges {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+  min-height: 16px;
+}
+
+.b {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 1px 6px;
+  color: #fff;
+  background: #4a5874;
+}
+
+.b.turn {
+  background: var(--gold);
+  color: #101828;
+}
+
+.b.spot {
+  background: #ff7a1a;
+  color: #fff;
+}
+
+.b.fin {
+  background: #7b2bd6;
+}
+
+.b.ko {
+  background: var(--alarm);
+}
+
+.b.help {
+  background: var(--arsenal);
+}
+
+/* ---------------------------------------------------------------- banner & combat */
+
+#banner {
+  position: absolute;
+  top: calc(118px + var(--safe-t));
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(640px, calc(100% - 24px));
+  padding: 7px 18px;
+  background: var(--glass);
+  border: 2px solid var(--line);
+  box-shadow: var(--pop);
+  font-size: 14px;
+  font-weight: 700;
+  text-align: center;
+}
+
+#banner:empty {
+  display: none;
+}
+
+#banner[data-tone="you"] {
+  background: var(--gold);
+  color: #101828;
+}
+
+#combat {
+  position: absolute;
+  top: calc(160px + var(--safe-t));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(560px, calc(100% - 24px));
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 10px 16px 8px;
+  background: var(--glass);
+  border: 2px solid var(--line);
+  border-top: 6px solid var(--alarm);
+  box-shadow: var(--pop);
+}
+
+#combat.showdown {
+  border-top-color: var(--gold);
+}
+
+#combat .side {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+#combat .side.villain {
+  text-align: right;
+}
+
+#combat .side small {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#combat .side strong {
+  font-size: 44px;
+  line-height: 1;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+#combat .hero strong {
+  color: var(--arsenal);
+  -webkit-text-stroke: 1px #101828;
+}
+
+#combat .villain strong {
+  color: var(--alarm);
+  -webkit-text-stroke: 1px #101828;
+}
+
+#combat .vs {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+#combat .vs span {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  padding: 2px 8px;
+}
+
+#combat.winning .vs span {
+  background: var(--ok);
+  color: #fff;
+}
+
+#combat.losing .vs span {
+  background: var(--alarm);
+  color: #fff;
+}
+
+#combat .vs em {
+  font-style: normal;
+  font-weight: 900;
+  color: var(--muted);
+}
+
+#combat .vs small {
+  color: var(--arsenal);
+  font-size: 11px;
+}
+
+.combat-foot {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+  border-top: 1px solid var(--line);
+  padding-top: 5px;
+}
+
+/* ---------------------------------------------------------------- log */
+
+#log {
+  position: absolute;
+  top: calc(10px + var(--safe-t));
+  right: calc(64px + var(--safe-r));
+  width: 310px;
+  background: var(--glass);
+  border: 2px solid var(--line);
+  box-shadow: var(--pop);
+}
+
+#log-toggle {
+  display: none;
+}
+
+#log-list {
+  list-style: none;
+  margin: 0;
+  padding: 8px 12px;
+  max-height: 34vh;
+  overflow-y: auto;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #2a3650;
+}
+
+#log-list li + li {
+  margin-top: 3px;
+}
+
+#log-list li.turn {
+  color: var(--arsenal);
+  font-weight: 700;
+  margin-top: 6px;
+}
+
+/* ---------------------------------------------------------------- bottom: actions & hand */
+
+#bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 0 calc(10px + var(--safe-r)) calc(8px + var(--safe-b)) calc(10px + var(--safe-l));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+#actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-end;
+  gap: 8px 14px;
+  max-width: 100%;
+}
+
+#actions .group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px;
+}
+
+#actions .group-title {
+  width: 100%;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #101828;
+  text-shadow: 0 0 4px #fff, 0 0 8px #fff;
+}
+
+#actions .hint,
+.hint {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* tall top padding: room for a lifted card inside the scroll box; clicks pass through it */
+#hand {
+  --lift: 1.4;
+  display: flex;
+  justify-content: center;
+  max-width: 100%;
+  overflow: auto hidden;
+  margin-top: -66px;
+  padding: 84px 32px 4px;
+  scrollbar-width: thin;
+  pointer-events: none;
+}
+
+#hand .empty {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.hand-card {
+  position: relative;
+  flex: 0 0 auto;
+  width: var(--card-w);
+  aspect-ratio: 360 / 504;
+  margin: 0 -6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  filter: saturate(0.55) brightness(0.92);
+}
+
+.hand-card .lift,
+.hand-card .flip {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* the hit area stays put; only the picture tilts and grows, so buttons above stay clickable */
+.hand-card .lift {
+  transform: translateY(calc(var(--raise, 0px) * -1)) rotate(var(--tilt, 0deg));
+  transform-origin: 50% 100%;
+  transition: transform 0.16s cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+
+.hand-card canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 6px;
+  box-shadow: 0 6px 14px rgba(16, 24, 40, 0.35);
+}
+
+.hand-card.playable {
+  filter: none;
+}
+
+.hand-card.playable canvas {
+  box-shadow: 0 0 0 3px var(--gold), 0 0 0 5px #101828, 0 8px 16px rgba(16, 24, 40, 0.35);
+}
+
+.hand-card.selected,
+.hand-card:focus-visible {
+  z-index: 3;
+  filter: none;
+}
+
+.hand-card.selected .lift,
+.hand-card:focus-visible .lift {
+  transform: translateY(-8px) scale(var(--lift));
+}
+
+@media (hover: hover) {
+  .hand-card:hover {
+    z-index: 4;
+    filter: none;
+  }
+
+  .hand-card:hover .lift {
+    transform: translateY(-8px) scale(var(--lift));
+  }
+}
+
+/* drawn cards fly in face down and turn over */
+.hand-card .dealt {
+  position: relative;
+  transform-style: preserve-3d;
+  animation: deal 0.5s cubic-bezier(0.25, 0.8, 0.35, 1) backwards;
+}
+
+.dealt canvas {
+  backface-visibility: hidden;
+}
+
+.dealt .back {
+  position: absolute;
+  inset: 0;
+  transform: rotateY(180deg);
+}
+
+@keyframes deal {
+  from {
+    opacity: 0;
+    transform: perspective(700px) translate(90px, -64px) rotateY(180deg) scale(0.8);
+  }
+
+  35% {
+    opacity: 1;
+    transform: perspective(700px) translate(20px, -34px) rotateY(180deg) scale(1.05);
+  }
+}
+
+.calm .hand-card .lift {
+  transition: none;
+}
+
+#combat .side {
+  position: relative;
+}
+
+#combat .side strong {
+  align-self: flex-start;
+}
+
+#combat .side.villain strong {
+  align-self: flex-end;
+}
+
+#combat .beat {
+  position: absolute;
+  bottom: 2px;
+  right: 0;
+  padding: 1px 7px 0;
+  font: 400 20px/1.15 var(--title-font);
+  color: #101828;
+  background: var(--gold);
+  border: 2px solid #101828;
+  opacity: 0;
+}
+
+#combat .villain .beat {
+  right: auto;
+  left: 0;
+}
+
+#card-menu {
+  position: absolute;
+  z-index: 10;
+  background: var(--glass-2);
+  border: 2px solid #101828;
+  padding: 10px;
+  box-shadow: 6px 6px 0 #101828;
+}
+
+.menu-head b {
+  display: block;
+  font-size: 15px;
+}
+
+.menu-head small {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.menu-head p {
+  margin: 6px 0 8px;
+  font-size: 13px;
+  color: #2a3650;
+}
+
+.menu-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.menu-actions button {
+  width: 100%;
+  text-align: left;
+}
+
+/* ---------------------------------------------------------------- modal */
+
+.modal {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle at 50% 40%, rgba(255, 255, 255, 0.15), rgba(20, 82, 200, 0.55));
+  padding: 16px;
+  z-index: 20;
+}
+
+.modal.over {
+  animation: result-in 0.25s ease-out var(--finale, 0ms) backwards;
+}
+
+@keyframes result-in {
+  from {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
+.modal.ask {
+  background: rgba(20, 82, 200, 0.25);
+}
+
+.modal-card {
+  width: min(520px, 100%);
+  padding: 26px 28px 22px;
+  background: var(--glass-2);
+  border: 3px solid var(--line);
+  border-top: 8px solid var(--alarm);
+  box-shadow: 8px 8px 0 #101828;
+  text-align: center;
+}
+
+.modal.lose .modal-card {
+  border-top-color: #4a5874;
+}
+
+.kicker {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--alarm);
+}
+
+.modal h1 {
+  margin: 0;
+  font-size: clamp(40px, 9vw, 64px);
+  line-height: 0.95;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  color: var(--arsenal);
+  -webkit-text-stroke: 2px #101828;
+  text-shadow: 4px 4px 0 #101828;
+}
+
+.modal h1 span {
+  display: block;
+  color: var(--gold);
+  -webkit-text-stroke: 2px #101828;
+}
+
+.modal h2 {
+  margin: 0 0 8px;
+  font-size: 26px;
+}
+
+.lede {
+  font-size: 15px;
+  line-height: 1.5;
+  color: #2a3650;
+}
+
+.seg {
+  display: inline-flex;
+  gap: 6px;
+  margin: 4px 0 16px;
+}
+
+.seg [aria-checked="true"] {
+  background: var(--gold) !important;
+  color: #101828;
+}
+
+.modal .row {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+}
+
+#ui button.big {
+  font-size: 17px;
+  padding: 12px 36px;
+  min-height: 48px;
+}
+
+.standings {
+  list-style: none;
+  padding: 0;
+  margin: 12px auto;
+  max-width: 300px;
+  text-align: left;
+}
+
+.standings li {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.standings li.winner {
+  color: var(--alarm);
+  font-weight: 800;
+}
+
+/* Wide screens: combat readout docks left so the villain and districts stay visible. */
+/* ---------------------------------------------------------------- narrow screens */
+
+@media (max-width: 700px) {
+  #ui button:not(.hand-card) {
+    padding: 8px 12px;
+    min-height: 44px;
+  }
+
+  #actions {
+    gap: 6px;
+  }
+
+  #actions .group {
+    padding: 2px;
+  }
+}
+
+/* ---------------------------------------------------------------- 90s comic lettering */
+
+#ui button:not(.hand-card),
+#banner,
+.chip .name,
+.chip .rank,
+#combat .side strong,
+#combat .vs span,
+#combat .vs em,
+.b,
+#actions .group-title,
+.kicker,
+.modal h1,
+.modal h2,
+.standings li,
+.menu-head b,
+#log-list li.turn {
+  font-family: var(--title-font);
+  font-weight: 400;
+  letter-spacing: 0.05em;
+}
+
+#ui button:not(.hand-card) {
+  font-size: 17px;
+  text-transform: uppercase;
+}
+
+#banner {
+  font-size: 19px;
+  text-transform: uppercase;
+  transform: translateX(-50%) rotate(-1deg);
+}
+
+.chip .name {
+  font-size: 19px;
+}
+
+.chip .rank em {
+  font-size: 24px;
+}
+
+#combat .side strong {
+  font-size: 56px;
+  letter-spacing: 0.02em;
+}
+
+#combat .vs span {
+  font-size: 15px;
+}
+
+#combat .vs em {
+  font-size: 22px;
+}
+
+.b {
+  font-size: 13px;
+}
+
+#actions .group-title {
+  font-size: 15px;
+}
+
+.kicker {
+  font-size: 16px;
+}
+
+.modal h1 {
+  font-size: clamp(56px, 12vw, 92px);
+  transform: rotate(-2deg);
+}
+
+.modal h2 {
+  font-size: 34px;
+}
+
+.standings li,
+.menu-head b {
+  font-size: 19px;
+}
+
+#log-list li.turn {
+  font-size: 15px;
+}
+
+.menu-head p,
+.lede,
+.combat-foot,
+#log-list {
+  text-transform: none;
+}
+
+@media (max-width: 700px) {
+  #ui button:not(.hand-card) {
+    font-size: 15px;
+  }
+
+  #banner {
+    font-size: 15px;
+  }
+
+  .chip .name {
+    font-size: 16px;
+  }
+
+  #combat .side strong {
+    font-size: 42px;
+  }
+}
+
+/* Hero ID: title-screen picker and player-chip portraits */
+.pick-label {
+  margin: 14px 0 6px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--arsenal);
+}
+
+.hero-pick {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+#ui .hero-pick button {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 0 0 6px;
+  min-height: 0;
+  background: #fff;
+  border: 3px solid #101828;
+  box-shadow: 3px 3px 0 #101828;
+  overflow: hidden;
+  text-align: left;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.hero-pick img {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  object-fit: cover;
+  object-position: 50% 22%;
+  display: block;
+  border-bottom: 3px solid #101828;
+}
+
+.hero-pick b {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  min-width: 22px;
+  padding: 0 4px;
+  background: var(--gold);
+  border: 2px solid #101828;
+  font-size: 13px;
+  text-align: center;
+}
+
+.hero-pick small {
+  padding: 4px 5px 0;
+  font-size: 11px;
+  line-height: 1.15;
+  color: #101828;
+}
+
+#ui .hero-pick button[aria-checked="true"] {
+  background: var(--gold);
+  transform: translate(-2px, -2px);
+  box-shadow: 5px 5px 0 var(--alarm);
+}
+
+#ui .hero-pick button[aria-checked="false"] img {
+  filter: saturate(0.55);
+}
+
+.chip.has-hero {
+  padding-left: 56px;
+}
+
+.chip .avatar {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  bottom: 6px;
+  width: 44px;
+  height: calc(100% - 12px);
+  object-fit: cover;
+  object-position: 50% 16%;
+  border: 2px solid #101828;
+  background: #fff;
+}
+
+.chip .avatar.civilian {
+  filter: grayscale(1) sepia(0.35);
+}
+
+@media (max-width: 700px) {
+  .chip.has-hero {
+    padding-left: 40px;
+  }
+
+  .chip .avatar {
+    left: 4px;
+    top: 4px;
+    width: 32px;
+    height: calc(100% - 8px);
+  }
+
+  .hero-pick {
+    gap: 5px;
+  }
+
+  .hero-pick small {
+    font-size: 9px;
+  }
+
+  .modal .lede {
+    font-size: 13px;
+    margin: 8px 0;
+  }
+}
+
+/* Prologue on the title card: comic narration captions */
+.prologue {
+  margin: 10px 0 4px;
+  padding: 10px 14px 8px;
+  background: #ffe14d;
+  border: 3px solid #101828;
+  box-shadow: 4px 4px 0 #101828;
+  text-align: left;
+  transform: rotate(-0.6deg);
+}
+
+.prologue-tag {
+  margin: 0 0 4px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--alarm);
+}
+
+.prologue-page b {
+  display: block;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #101828;
+}
+
+.prologue-page p {
+  margin: 2px 0 0;
+  min-height: 3.9em;
+  font-size: 13.5px;
+  line-height: 1.32;
+  color: #101828;
+}
+
+.prologue-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 4px;
+}
+
+#ui .prologue-nav button {
+  min-height: 30px;
+  min-width: 34px;
+  padding: 0 8px;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.prologue-dots {
+  display: flex;
+  gap: 6px;
+}
+
+.prologue-dots i {
+  width: 9px;
+  height: 9px;
+  border: 2px solid #101828;
+  background: #fff;
+  transform: rotate(45deg);
+}
+
+.prologue-dots i.on {
+  background: var(--alarm);
+}
+
+/* Final Showdown: Rift unmasked */
+#combat .unmasked {
+  display: block;
+  font-style: normal;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #ffd23a;
+}
+
+#rift-reveal {
+  position: absolute;
+  left: 50%;
+  top: 34%;
+  width: min(560px, calc(100vw - 28px));
+  padding: 14px 20px 12px;
+  background: #3a0f7a;
+  color: #fff;
+  border: 4px solid #101828;
+  box-shadow: 8px 8px 0 #101828;
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.85) rotate(-2deg);
+  z-index: 15;
+}
+
+#rift-reveal.show {
+  animation: rift-reveal 5.2s ease-out forwards;
+}
+
+#rift-reveal .kicker {
+  color: #ffd23a;
+}
+
+#rift-reveal h2 {
+  margin: 0 0 6px;
+  font-family: var(--title-font);
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  font-size: clamp(24px, 5vw, 38px);
+  line-height: 1;
+  -webkit-text-stroke: 1.5px #101828;
+  text-shadow: 3px 3px 0 #101828;
+}
+
+#rift-reveal h2 span {
+  color: #ffd23a;
+}
+
+#rift-reveal p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+@keyframes rift-reveal {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.85) rotate(-2deg); }
+  8% { opacity: 1; transform: translate(-50%, -50%) scale(1.04) rotate(-2deg); }
+  14% { transform: translate(-50%, -50%) scale(1) rotate(-2deg); }
+  82% { opacity: 1; transform: translate(-50%, -50%) scale(1) rotate(-2deg); }
+  100% { opacity: 0; transform: translate(-50%, -54%) scale(1) rotate(-2deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #rift-reveal.show {
+    animation: none;
+    opacity: 1;
+    transform: translate(-50%, -50%) rotate(-2deg);
+  }
+}
+
+@media (max-width: 700px) {
+  .prologue-page p {
+    font-size: 12px;
+    min-height: 4.6em;
+  }
+}
+
+/* KO loot pile: the looter picks one open card */
+.loot-pile {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 12px;
+  max-height: 52vh;
+  overflow-y: auto;
+  padding: 4px;
+}
+
+#ui button.loot-card {
+  width: 132px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  clip-path: none;
+  filter: drop-shadow(3px 4px 0 rgba(16, 24, 40, 0.85));
+  transition: transform 0.12s ease;
+}
+
+#ui button.loot-card:hover {
+  background: none;
+}
+
+#ui button.loot-card:hover,
+#ui button.loot-card:focus-visible {
+  transform: translateY(-4px) rotate(-1.5deg);
+}
+
+.loot-card img {
+  display: block;
+  width: 100%;
+}
+
+@media (max-width: 700px) {
+  #ui button.loot-card {
+    width: 92px;
+  }
+}
+
+/* ECHO-9 scan: a private peek at one rival card */
+#reveal-toast {
+  position: absolute;
+  right: 16px;
+  top: 120px;
+  width: 150px;
+  padding: 8px;
+  background: #fff;
+  border: 3px solid #101828;
+  box-shadow: 4px 4px 0 #101828;
+  text-align: center;
+  opacity: 0;
+  transform: translateX(20px);
+  transition: opacity 0.2s, transform 0.2s;
+  pointer-events: none;
+  z-index: 14;
+}
+
+#reveal-toast.show {
+  opacity: 1;
+  transform: none;
+}
+
+#reveal-toast small {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--alarm);
+  text-transform: uppercase;
+}
+
+#reveal-toast img {
+  display: block;
+  width: 100%;
+}
+
+#reveal-toast b {
+  display: block;
+  margin-top: 4px;
+  font-size: 13px;
+}
+
+#combat .notoriety {
+  display: block;
+  margin-top: 2px;
+  font-weight: 800;
+  color: var(--alarm);
+  white-space: nowrap;
+}
+
+/* HOC Hero License (title screen) and Hero ID ability on the player chips */
+.license {
+  display: grid;
+  gap: 2px;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  background: #fff;
+  border: 3px solid #101828;
+  box-shadow: 3px 3px 0 var(--arsenal);
+  text-align: left;
+  color: #101828;
+}
+
+.license .lic-tag {
+  justify-self: start;
+  padding: 0 6px;
+  background: #101828;
+  color: var(--gold);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.license b {
+  font-family: var(--title-font);
+  font-size: 18px;
+  letter-spacing: 0.02em;
+}
+
+.license em {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.license p {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 1.3;
+}
+
+.license strong {
+  color: var(--alarm);
+}
+
+.chip-ability {
+  margin: 1px 0 2px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--arsenal);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#combat .surge {
+  display: block;
+  margin-top: 2px;
+  font-weight: 800;
+  color: #0a7a3c;
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- pause menu & settings */
+
+#ui button#menu-btn {
+  position: absolute;
+  top: calc(10px + var(--safe-t));
+  right: calc(10px + var(--safe-r));
+  width: 44px;
+  min-height: 44px;
+  padding: 8px;
+}
+
+#menu-btn svg {
+  display: block;
+  width: 100%;
+  fill: #101828;
+}
+
+#menu {
+  width: min(480px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 0 8px 8px 0; /* room for the card's hard shadow */
+  border: 0;
+  background: none;
+  color: var(--ink);
+  overflow-y: auto;
+  pointer-events: auto;
+}
+
+#menu::backdrop {
+  background: rgba(20, 52, 120, 0.55);
+}
+
+#menu h2 {
+  margin: 0 0 14px;
+  font: 400 38px/1 var(--title-font);
+}
+
+.setting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-bottom: 10px;
+  text-align: left;
+}
+
+.setting .seg {
+  margin: 0;
+}
+
+.setting .volume {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.volume input {
+  width: 190px;
+  height: 40px;
+  margin: 0;
+  accent-color: var(--arsenal);
+}
+
+.volume output {
+  width: 44px;
+  text-align: right;
+}
+
+.menu-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.menu-row .primary {
+  flex: 1 0 100%;
+}
+
+/* pausing also works over the loot, help and result windows */
+#ui button#menu-btn {
+  z-index: 21;
+}
+
+#ui:has(#modal.title:not([hidden])) #menu-btn {
+  display: none;
+}
+
+@media (max-width: 480px) {
+  .setting {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+/* tall windows scroll, and Start Match stays in view on short screens */
+.modal {
+  overflow-y: auto;
+}
+
+.title-bar {
+  position: sticky;
+  bottom: -16px; /* the modal's own padding */
+  z-index: 1;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  margin: 12px -28px -22px;
+  padding: 10px 12px 14px;
+  background: var(--glass-2);
+  border-top: 2px solid var(--line);
+}
+
+/* ---------------------------------------------------------------- screen layouts
+   body[data-layout] comes from src/ui/layout.ts, which also tells the camera how much room
+   these parts take. Change sizes in both places. */
+
+#players {
+  right: calc(64px + var(--safe-r));
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+
+.chip {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 200px;
+  padding: 5px 9px 5px;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.chip.has-hero {
+  padding-left: 50px;
+}
+
+.chip .avatar {
+  left: 5px;
+  top: 5px;
+  width: 38px;
+  height: 46px;
+}
+
+.chip .name,
+.chip .rank {
+  line-height: 1.1;
+}
+
+.chip .meter {
+  margin: 1px 0 3px;
+}
+
+.chip .rank em {
+  font-size: 21px;
+}
+
+.chip-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 15px;
+  font-size: 12px;
+  overflow: hidden;
+}
+
+.chip-line .badges {
+  margin: 0;
+  min-height: 0;
+}
+
+.chip-line .hand-count {
+  white-space: nowrap;
+}
+
+.chip-more {
+  display: none;
+  margin-top: 5px;
+}
+
+.chip-more .chip-meta {
+  flex-direction: column;
+  font-size: 12px;
+}
+
+.chip.open .chip-more {
+  display: block;
+}
+
+@media (hover: hover) {
+  .chip:hover .chip-more {
+    display: block;
+  }
+}
+
+#banner {
+  position: static;
+  transform: rotate(-0.6deg);
+  padding: 4px 16px;
+}
+
+/* combat strip under the chips (stack, portrait) */
+#combat {
+  top: calc(74px + var(--safe-t));
+  width: min(620px, calc(100% - 20px));
+  padding: 3px 12px;
+  gap: 0 10px;
+}
+
+#combat .side {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+
+#combat .side.villain {
+  flex-direction: row-reverse;
+}
+
+#combat .side strong,
+#combat .side.villain strong {
+  align-self: center;
+  font-size: 38px;
+}
+
+#combat .side small {
+  white-space: normal;
+  line-height: 1.15;
+}
+
+#combat .vs em {
+  display: none;
+}
+
+#combat .vs small {
+  line-height: 1.1;
+}
+
+#combat .vs .notoriety {
+  margin: 0;
+}
+
+#combat .combat-foot {
+  padding-top: 1px;
+  font-size: 11px;
+}
+
+#log {
+  width: auto;
+  background: none;
+  border: 0;
+  box-shadow: none;
+  z-index: 2;
+}
+
+#log-toggle {
+  display: block;
+  margin-left: auto;
+}
+
+#log-list {
+  display: none;
+}
+
+#log.open #log-list {
+  display: block;
+  width: min(320px, calc(100vw - 84px));
+  margin-top: 6px;
+  background: var(--glass-2);
+  border: 2px solid var(--line);
+}
+
+[data-layout="stack"] #players,
+[data-layout="short"] #players {
+  right: calc(136px + var(--safe-r));
+}
+
+/* side panels in the gutters (wide, short) */
+[data-layout="wide"] #combat,
+[data-layout="short"] #combat {
+  left: calc(10px + var(--safe-l));
+  transform: none;
+  width: 222px;
+  grid-template-columns: 1fr 1fr;
+}
+
+[data-layout="wide"] #combat {
+  top: 92px;
+  padding: 10px 12px 8px;
+}
+
+[data-layout="wide"] #combat .side,
+[data-layout="short"] #combat .side {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+}
+
+[data-layout="wide"] #combat .side.villain,
+[data-layout="short"] #combat .side.villain {
+  align-items: flex-end;
+}
+
+[data-layout="wide"] #combat .side strong {
+  align-self: inherit;
+  font-size: 54px;
+}
+
+[data-layout="wide"] #combat .vs,
+[data-layout="short"] #combat .vs {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  flex-flow: row wrap;
+  justify-content: space-between;
+  gap: 2px 8px;
+}
+
+[data-layout="wide"] #log {
+  top: 92px;
+  right: calc(10px + var(--safe-r));
+  width: 222px;
+  background: var(--glass);
+  border: 2px solid var(--line);
+  box-shadow: var(--pop);
+}
+
+[data-layout="wide"] #log-toggle {
+  display: none;
+}
+
+[data-layout="wide"] #log-list {
+  display: block;
+  max-height: 38vh;
+}
+
+/* upright phone: chips fill the top row, then banner and buttons, then the combat strip */
+[data-layout="portrait"] #players {
+  right: calc(10px + var(--safe-r));
+  gap: 5px;
+}
+
+[data-layout="portrait"] .chip {
+  max-width: none;
+  padding: 4px 5px;
+}
+
+[data-layout="portrait"] .chip.has-hero {
+  padding-left: 33px;
+}
+
+[data-layout="portrait"] .chip .avatar {
+  left: 3px;
+  top: 4px;
+  width: 26px;
+  height: 46px;
+}
+
+[data-layout="portrait"] .chip .name {
+  font-size: 14px;
+}
+
+[data-layout="portrait"] .chip .rank em {
+  font-size: 18px;
+}
+
+[data-layout="portrait"] .chip .b {
+  padding: 1px 3px;
+  font-size: 9px;
+  letter-spacing: 0;
+}
+
+[data-layout="portrait"] .chip .b.turn {
+  display: none; /* the chip itself turns yellow */
+}
+
+[data-layout="portrait"] .chip.open {
+  position: relative;
+  z-index: 2;
+  flex: 2 0 0;
+}
+
+[data-layout="portrait"] #ui button#menu-btn {
+  top: calc(76px + var(--safe-t));
+}
+
+[data-layout="portrait"] #log {
+  top: calc(76px + var(--safe-t));
+}
+
+[data-layout="portrait"] #banner {
+  position: fixed;
+  top: calc(76px + var(--safe-t));
+  left: calc(10px + var(--safe-l));
+  right: calc(126px + var(--safe-r));
+  width: auto;
+  max-width: none;
+  padding: 4px 8px;
+  font-size: 15px;
+  line-height: 1.15;
+  transform: none;
+}
+
+[data-layout="portrait"] #combat {
+  top: calc(126px + var(--safe-t));
+}
+
+[data-layout="portrait"] #hand {
+  justify-content: safe center;
+  width: 100%;
+  margin-top: -44px;
+  padding: 56px 18px 4px;
+}
+
+[data-layout="portrait"] .hand-card {
+  margin: 0 -3px;
+}
+
+/* phone held sideways: hand on the left, banner and buttons on the right */
+[data-layout="short"] #bottom {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-items: end;
+  gap: 4px 8px;
+  padding-bottom: calc(4px + var(--safe-b));
+  pointer-events: none;
+}
+
+[data-layout="short"] #hand {
+  grid-area: 1 / 1 / 3 / 2;
+  justify-content: safe center;
+  margin-top: 0;
+  padding: 44px 16px 2px;
+}
+
+[data-layout="short"] #banner {
+  grid-area: 1 / 2;
+  justify-self: center;
+  max-width: 100%;
+  padding: 2px 10px;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-layout="short"] #actions {
+  grid-area: 2 / 2;
+  gap: 4px;
+}
+
+[data-layout="short"] #actions .group {
+  gap: 4px;
+  padding: 0;
+}
+
+[data-layout="short"] #actions button {
+  min-height: 36px;
+  padding: 4px 10px;
+  font-size: 14px;
+}
+
+[data-layout="short"] #combat {
+  top: 70px;
+  width: 172px;
+  padding: 4px 8px;
+}
+
+[data-layout="short"] #combat .side strong {
+  align-self: inherit;
+  font-size: 32px;
+}

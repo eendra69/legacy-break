@@ -1,0 +1,1451 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { CARD_BY_ID } from '../rules/cards';
+import { DISTRICT_IDS, DISTRICT_INFO, spotlightHolder } from '../rules/engine';
+import type { Action, Deck, DistrictId, GameEvent, GameState } from '../rules/types';
+import { BODY_FONT, cardBack, cardFace, heroFace, PALETTE, TITLE_FONT } from './cardArt';
+import { heroKey, type HeroPick } from './heroes';
+import { CombatVfx } from '../vfx/CombatVfx';
+
+// The 3D table for Legacy Break. Reads GameState snapshots (sync) and plays
+// short animations for engine events. It never changes game state.
+
+const CARD_SIZE = { w: 1.0, d: 1.4, h: 0.014 };
+const DECK_POS: Record<Deck, THREE.Vector3> = {
+  alarm: new THREE.Vector3(-4.6, 0, 1.0),
+  arsenal: new THREE.Vector3(4.6, 0, 1.0),
+};
+const DISCARD_POS: Record<Deck, THREE.Vector3> = {
+  alarm: new THREE.Vector3(-6.1, 0, 1.0),
+  arsenal: new THREE.Vector3(6.1, 0, 1.0),
+};
+/** Authored diorama models (public/ paths). Districts without one keep procedural props. */
+const DISTRICT_MODELS: Partial<Record<DistrictId, string>> = {
+  harbor: 'models/districts/harbor.glb',
+  downtown: 'models/districts/downtown.glb',
+  ruins: 'models/districts/ruins.glb',
+};
+/** Boss miniature shown on the combat pad during the Final Showdown. */
+const BOSS_MODEL = 'models/boss/rift.glb';
+const BOSS_HEIGHT = 3.8;
+type BossPhase = 'hidden' | 'enter' | 'idle' | 'triumph' | 'defeat' | 'exit';
+/** Sorotan Media news drone: hovers over the leader and lights their seat. */
+const DRONE_MODEL = 'models/tokens/drone.glb';
+const DRONE_WIDTH = 2.1;
+const DRONE_ALT = 3.0;
+/** Illustrated Noblemure City map for the table top; the canvas map is the fallback. */
+const TABLE_MAP = 'textures/noblemure-map.webp';
+/** Footprint a diorama is scaled into, on top of the 5 × 2.9 district base. */
+const DIORAMA_FIT = { w: 4.7, d: 2.7, z: -0.1 };
+/** Shared ink-outlined token parts (Rank track and district chaos). */
+const INK_MAT = new THREE.MeshStandardMaterial({ color: '#101828', roughness: 0.7 });
+const PIP_GEO = new THREE.CylinderGeometry(0.17, 0.17, 0.08, 6);
+const PIP_RIM_GEO = new THREE.CylinderGeometry(0.22, 0.22, 0.06, 6);
+const CHAOS_GEO = new THREE.CylinderGeometry(0.14, 0.14, 0.1, 20);
+const CHAOS_RIM_GEO = new THREE.CylinderGeometry(0.19, 0.19, 0.08, 20);
+const COMBAT_POS = new THREE.Vector3(0, 0, 1.0);
+/** Seconds the action die tumbles before it shows its value. */
+const DIE_ROLL = 0.9;
+/** Seconds a card takes to fly in and smack down on the combat pad. */
+const SLAM = 0.8;
+/** Seconds between a heavy blow and the short freeze that gives it weight. */
+const HIT_LEAD = 0.06;
+const DISTRICT_POS: Record<DistrictId, THREE.Vector3> = {
+  harbor: new THREE.Vector3(-6.4, 0, -3.0),
+  downtown: new THREE.Vector3(0, 0, -3.0),
+  ruins: new THREE.Vector3(6.4, 0, -3.0),
+};
+
+interface Seat {
+  origin: THREE.Vector3;
+  yaw: number;
+}
+const TABLE_SEATS: Seat[] = [
+  { origin: new THREE.Vector3(0, 0, 4.5), yaw: 0 },
+  { origin: new THREE.Vector3(-10.4, 0, 0.6), yaw: -Math.PI / 2 },
+  { origin: new THREE.Vector3(0, 0, -6.6), yaw: Math.PI },
+  { origin: new THREE.Vector3(10.4, 0, 0.6), yaw: Math.PI / 2 },
+];
+/** Upright screens are too narrow for side seats: those two rivals move to a row behind the far one. */
+const PORTRAIT_SEATS: Seat[] = [
+  TABLE_SEATS[0],
+  { origin: new THREE.Vector3(-4.2, 0, -8.0), yaw: Math.PI },
+  TABLE_SEATS[2],
+  { origin: new THREE.Vector3(4.2, 0, -8.0), yaw: Math.PI },
+];
+/** Table area that must stay in view: cards of all four seats. */
+export const VIEW_BOUNDS = {
+  table: { x: 11.15, back: -7.4, front: 5.3 },
+  portrait: { x: 8.3, back: -8.75, front: 5.3 },
+};
+/** Widest a tableau may get before its cards start to overlap. */
+const ROW_WIDTH = 7.4;
+
+interface Tween {
+  obj: THREE.Object3D;
+  fromPos: THREE.Vector3;
+  toPos: THREE.Vector3;
+  fromQuat: THREE.Quaternion;
+  toQuat: THREE.Quaternion;
+  fromScale: number;
+  toScale: number;
+  t: number;
+  dur: number;
+  arc: number;
+  /** Seconds to wait first; a struck card shivers while it waits. */
+  delay: number;
+  /** Rise, hang for a beat, then smack down. */
+  slam: boolean;
+  onDone?: () => void;
+}
+
+interface Pulse {
+  mesh: THREE.Mesh;
+  t: number;
+  dur: number;
+  grow: number;
+}
+
+interface Target {
+  pos: THREE.Vector3;
+  quat: THREE.Quaternion;
+  scale: number;
+}
+
+const tmpEuler = new THREE.Euler();
+function quat(x: number, y: number, z: number): THREE.Quaternion {
+  return new THREE.Quaternion().setFromEuler(tmpEuler.set(x, y, z, 'YXZ'));
+}
+const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
+const clamp01 = (t: number) => Math.min(1, Math.max(0, t));
+
+function canvasTexture(c: HTMLCanvasElement): THREE.CanvasTexture {
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
+/** Bright comic daytime sky: gradient with a soft sun glow. */
+function skyTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 16;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0, '#2f8ff0');
+  g.addColorStop(0.55, '#7cc6ff');
+  g.addColorStop(1, '#d9f0ff');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 16, 256);
+  return canvasTexture(c);
+}
+
+/**
+ * Make a Tripo GLB render correctly in this scene: drop all-zero TANGENT data (it turns a
+ * normal-mapped model black) and force painted, non-metal materials (Tripo omits
+ * metallicFactor, so glTF's default of full metal applies and renders black without an env map).
+ */
+function prepareGenerated(root: THREE.Object3D, each?: (m: THREE.Mesh) => void): void {
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.castShadow = mesh.receiveShadow = true;
+    const tan = mesh.geometry.getAttribute('tangent');
+    if (tan) {
+      let zero = 0;
+      const n = Math.min(tan.count, 256);
+      for (let i = 0; i < n; i++) if (Math.abs(tan.getX(i)) + Math.abs(tan.getY(i)) + Math.abs(tan.getZ(i)) < 1e-4) zero++;
+      if (zero > n * 0.5) mesh.geometry.deleteAttribute('tangent');
+    }
+    for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+      const std = m as THREE.MeshStandardMaterial;
+      if (!std.isMeshStandardMaterial) continue;
+      std.metalnessMap = null;
+      std.metalness = 0;
+      std.roughness = Math.max(std.roughness, 0.6);
+      std.needsUpdate = true;
+    }
+    each?.(mesh);
+  });
+}
+
+function labelMesh(text: string, color: string, width: number, sub?: string): THREE.Mesh {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = sub ? 160 : 96;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.strokeStyle = '#101828';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(4, 4, c.width - 8, c.height - 8);
+  ctx.fillStyle = color;
+  ctx.fillRect(4, 4, 14, c.height - 8);
+  ctx.fillStyle = '#101828';
+  let size = 54;
+  ctx.font = `400 ${size}px ${TITLE_FONT}`;
+  while (ctx.measureText(text.toUpperCase()).width > c.width - 44 && size > 22) {
+    size -= 2;
+    ctx.font = `400 ${size}px ${TITLE_FONT}`;
+  }
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text.toUpperCase(), 26, 48);
+  if (sub) {
+    ctx.fillStyle = '#3a4660';
+    const subU = sub.toUpperCase();
+    let sub2 = 30;
+    ctx.font = `700 ${sub2}px ${BODY_FONT}`;
+    while (ctx.measureText(subU).width > c.width - 44 && sub2 > 16) {
+      sub2 -= 2;
+      ctx.font = `700 ${sub2}px ${BODY_FONT}`;
+    }
+    ctx.fillText(subU, 28, 118);
+  }
+  const mat = new THREE.MeshBasicMaterial({ map: canvasTexture(c), transparent: true, depthWrite: false });
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(width, (width * c.height) / c.width), mat);
+  m.rotation.x = -Math.PI / 2;
+  return m;
+}
+
+export class TableScene {
+  readonly root = new THREE.Group();
+  private readonly cardGeo = new THREE.BoxGeometry(CARD_SIZE.w, CARD_SIZE.h, CARD_SIZE.d);
+  private readonly edgeMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.6 });
+  private readonly faceMats = new Map<string, THREE.MeshStandardMaterial>();
+  private readonly backMats = new Map<Deck, THREE.MeshStandardMaterial>();
+  private readonly cards = new Map<number, THREE.Mesh>();
+  private readonly tweens: Tween[] = [];
+  private readonly pulses: Pulse[] = [];
+  private readonly deckStacks: Record<Deck, THREE.Mesh>;
+  private readonly discardTops: Record<Deck, THREE.Mesh>;
+  private readonly districtBases = new Map<DistrictId, THREE.Mesh>();
+  /** Procedural stand-in props per district, replaced when a GLB model loads. */
+  private readonly districtDecor = new Map<DistrictId, THREE.Group>();
+  /** Resolves when every authored district model has loaded (or failed back to procedural). */
+  readonly ready: Promise<void>;
+  modelsLoaded: string[] = [];
+  private tableMat!: THREE.MeshStandardMaterial;
+  private readonly drone = {
+    root: new THREE.Group(),
+    body: new THREE.Group(),
+    lens: new THREE.Mesh(
+      new THREE.ConeGeometry(0.9, 3.2, 32, 1, true),
+      new THREE.MeshBasicMaterial({ color: '#fff0a8', transparent: true, opacity: 0.13, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }),
+    ),
+    loaded: false,
+    holder: null as number | null,
+    from: new THREE.Vector3(),
+    to: new THREE.Vector3(),
+    look: new THREE.Vector3(),
+    t: 1,
+    leaving: false,
+  };
+  private readonly boss = {
+    root: new THREE.Group(),
+    figure: new THREE.Group(),
+    portal: new THREE.Mesh(
+      new THREE.RingGeometry(0.9, 1.9, 64, 1),
+      new THREE.MeshBasicMaterial({ color: '#a855ff', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }),
+    ),
+    light: new THREE.PointLight('#d9b8ff', 0, 12, 1.2),
+    rim: new THREE.PointLight('#a855ff', 0, 7, 1.6),
+    loaded: false,
+    phase: 'hidden' as BossPhase,
+    t: 0,
+  };
+  private readonly chaosPips = new Map<DistrictId, THREE.Mesh[]>();
+  private readonly rankPips: THREE.Mesh[][] = [];
+  private readonly seatGlow: THREE.Mesh[] = [];
+  /** Hero ID card per seat; flips over for the secret identity. */
+  private readonly heroCards: { mesh: THREE.Mesh; key: string; flip: number; to: number }[] = [];
+  private heroPicks: HeroPick[] = [];
+  private readonly sirens: THREE.PointLight[] = [];
+  private readonly spot: THREE.SpotLight;
+  private readonly combatRing: THREE.Mesh;
+  private readonly die: THREE.Mesh;
+  private dieAnim: { t: number; dur: number; from: THREE.Quaternion; to: THREE.Quaternion; spin: THREE.Vector3 } | null = null;
+  private seatOf: number[] = [0, 1, 2, 3];
+  private districtChoice = false;
+  private hoverDistrict: DistrictId | null = null;
+  private time = 0;
+  private shake = 0;
+  private lastPositions = new Map<number, THREE.Vector3>();
+  private calm = false;
+  private seats = TABLE_SEATS;
+  readonly vfx = new CombatVfx(TITLE_FONT, (amount) => {
+    this.shake = Math.max(this.shake, amount);
+    if (amount >= 0.3 && !this.calm) this.hit = { wait: HIT_LEAD, hold: 0.03 + amount * 0.1 };
+  });
+  private hit = { wait: 0, hold: 0 };
+  /** Cards of the fight in progress, to tell a beaten villain from one that was escaped. */
+  private fight = { uids: new Set<number>(), stage: '' };
+
+  get reducedMotion(): boolean {
+    return this.calm;
+  }
+  set reducedMotion(on: boolean) {
+    this.calm = on;
+    this.vfx.reducedMotion = on;
+  }
+
+  constructor(private readonly scene: THREE.Scene) {
+    scene.add(this.root);
+    this.buildLights();
+    this.buildTable();
+    this.buildDistricts();
+    this.buildBoss();
+    this.ready = Promise.all([this.loadDistrictModels(), this.loadTableMap(), this.loadBoss(), this.loadDrone()]).then(() => undefined);
+    this.deckStacks = { alarm: this.makeStack('alarm'), arsenal: this.makeStack('arsenal') };
+    this.discardTops = { alarm: this.makeDiscardTop(), arsenal: this.makeDiscardTop() };
+    this.combatRing = this.makeCombatRing();
+    this.die = this.makeDie();
+    this.spot = new THREE.SpotLight('#fff0a8', 0, 14, 0.38, 0.5, 1.2);
+    this.spot.position.set(0, 9, 0);
+    this.root.add(this.spot, this.spot.target);
+    this.buildDrone();
+    for (let i = 0; i < 4; i++) this.buildSeat(i);
+    this.root.add(this.vfx.root);
+  }
+
+  // ------------------------------------------------------------ build
+
+  private buildLights(): void {
+    this.scene.background = skyTexture();
+    this.scene.fog = new THREE.Fog('#9ed8ff', 26, 48);
+    this.root.add(new THREE.HemisphereLight('#dff2ff', '#f2d9a8', 1.1));
+    this.root.add(new THREE.AmbientLight('#ffffff', 0.15));
+    const key = new THREE.DirectionalLight('#fff6e0', 1.9);
+    key.position.set(-6, 14, 9);
+    key.castShadow = true;
+    key.shadow.mapSize.set(2048, 2048);
+    const cam = key.shadow.camera;
+    cam.left = -14;
+    cam.right = 14;
+    cam.top = 12;
+    cam.bottom = -12;
+    key.shadow.bias = -0.0005;
+    this.root.add(key);
+    const red = new THREE.PointLight('#ff3048', 4, 10, 1.6);
+    red.position.set(-7, 3, -5);
+    const blue = new THREE.PointLight('#2f7dff', 4, 10, 1.6);
+    blue.position.set(7, 3, -5);
+    this.sirens.push(red, blue);
+    this.root.add(red, blue);
+  }
+
+  private buildTable(): void {
+    const c = document.createElement('canvas');
+    c.width = 1024;
+    c.height = 700;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createRadialGradient(512, 360, 60, 512, 360, 640);
+    g.addColorStop(0, '#8fc4f2');
+    g.addColorStop(1, '#5a9ee0');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, c.width, c.height);
+    // city blocks + halftone, comic-map style
+    let bs = 5;
+    const br = () => ((bs = (bs * 16807) % 2147483647) / 2147483647);
+    const blockCols = ['#b9dcff', '#cfe6ff', '#9fe0b8', '#ffe39a', '#ffc9b8'];
+    for (let x = 0; x < c.width; x += 48) {
+      for (let y = 0; y < c.height; y += 52) {
+        ctx.fillStyle = blockCols[Math.floor(br() * blockCols.length)];
+        ctx.fillRect(x + 6, y + 6, 36, 40);
+      }
+    }
+    ctx.fillStyle = 'rgba(30,90,200,0.07)';
+    for (let y = 0; y < c.height; y += 9) for (let x = (y / 9) % 2 ? 4 : 0; x < c.width; x += 9) {
+      ctx.beginPath();
+      ctx.arc(x, y, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // street-map lines of Noblemure City
+    ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+    ctx.lineWidth = 2;
+    for (let x = 0; x < c.width; x += 48) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x + 60, c.height);
+      ctx.stroke();
+    }
+    for (let y = 0; y < c.height; y += 52) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(c.width, y - 30);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(255,184,0,0.55)';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.moveTo(0, 420);
+    ctx.bezierCurveTo(300, 380, 700, 470, 1024, 400);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    ctx.font = `400 72px ${TITLE_FONT}`;
+    ctx.textAlign = 'center';
+    ctx.fillText('NOBLEMURE CITY', 512, 640);
+    const tex = canvasTexture(c);
+    const tableMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.82, metalness: 0.05 });
+    this.tableMat = tableMat;
+    const table = new THREE.Mesh(new THREE.PlaneGeometry(26, 17.75), tableMat);
+    table.rotation.x = -Math.PI / 2;
+    table.position.set(0, 0, -0.6);
+    table.receiveShadow = true;
+    this.root.add(table);
+
+    const rimMat = new THREE.MeshStandardMaterial({ color: '#1d5fd8', roughness: 0.35, metalness: 0.2 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: '#ffd23a', emissive: '#ffb000', emissiveIntensity: 0.2, roughness: 0.3, metalness: 0.3 });
+    const rimLong = new THREE.BoxGeometry(26.8, 0.5, 0.4);
+    const rimShort = new THREE.BoxGeometry(0.4, 0.5, 18.5);
+    const parts: [THREE.BufferGeometry, number, number][] = [
+      [rimLong, 0, -9.68],
+      [rimLong, 0, 8.48],
+      [rimShort, -13.2, -0.6],
+      [rimShort, 13.2, -0.6],
+    ];
+    for (const [geo, x, z] of parts) {
+      const m = new THREE.Mesh(geo, rimMat);
+      m.position.set(x, 0.2, z);
+      m.castShadow = m.receiveShadow = true;
+      this.root.add(m);
+      const trim = new THREE.Mesh(geo, trimMat);
+      trim.scale.set(geo === rimLong ? 1 : 1.02, 0.08, geo === rimLong ? 1.02 : 1);
+      trim.position.set(x, 0.47, z);
+      this.root.add(trim);
+    }
+  }
+
+  private windowTexture(): THREE.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 128;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#5fa8e8';
+    ctx.fillRect(0, 0, 64, 128);
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    for (let y = 4; y < 128; y += 10) {
+      for (let x = 4; x < 64; x += 12) {
+        if (rnd() < 0.45) continue;
+        ctx.fillStyle = rnd() < 0.7 ? '#dff4ff' : '#ffe07a';
+        ctx.fillRect(x, y, 7, 5);
+      }
+    }
+    const t = canvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    return t;
+  }
+
+  private buildDistricts(): void {
+    const win = this.windowTexture();
+    const towerMat = new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#ffffff', emissiveMap: win, emissiveIntensity: 0.12, map: win, roughness: 0.25, metalness: 0.1 });
+    const concrete = new THREE.MeshStandardMaterial({ color: '#c9ced8', roughness: 0.85 });
+    const rust = new THREE.MeshStandardMaterial({ color: '#e0562e', roughness: 0.6, metalness: 0.2 });
+    const water = new THREE.MeshStandardMaterial({ color: '#2fb4ff', emissive: '#1a8fe0', emissiveIntensity: 0.15, roughness: 0.15, metalness: 0.1 });
+    const crates = ['#c9452f', '#2f7dc9', '#d8b23a', '#3aa37a'].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.7 }));
+    let seed = 11;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+
+    for (const id of DISTRICT_IDS) {
+      const g = new THREE.Group();
+      g.position.copy(DISTRICT_POS[id]);
+      const base = new THREE.Mesh(
+        new THREE.BoxGeometry(5.0, 0.24, 2.9),
+        new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#4da3ff', emissiveIntensity: 0.0, roughness: 0.6, metalness: 0.05 }),
+      );
+      base.position.y = 0.12;
+      base.receiveShadow = true;
+      base.userData.district = id;
+      g.add(base);
+      this.districtBases.set(id, base);
+
+      const decor = new THREE.Group();
+      g.add(decor);
+      this.districtDecor.set(id, decor);
+      const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, ry = 0) => {
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(x, y, z);
+        m.rotation.y = ry;
+        m.castShadow = m.receiveShadow = true;
+        decor.add(m);
+        return m;
+      };
+
+      if (id === 'downtown') {
+        for (let i = 0; i < 11; i++) {
+          const h = 0.5 + rnd() * 1.9;
+          const w = 0.38 + rnd() * 0.3;
+          const geo = new THREE.BoxGeometry(w, h, w);
+          const m = add(geo, towerMat, -2.0 + (i % 6) * 0.78 + rnd() * 0.15, 0.24 + h / 2, i < 6 ? -0.55 : 0.35);
+          m.userData.district = id;
+        }
+      } else if (id === 'harbor') {
+        add(new THREE.BoxGeometry(4.8, 0.06, 1.3), water, 0, 0.27, 0.72);
+        add(new THREE.BoxGeometry(1.8, 0.12, 0.5), concrete, -1.2, 0.32, 0.4);
+        for (let i = 0; i < 8; i++) {
+          add(new THREE.BoxGeometry(0.42, 0.22, 0.2), crates[i % 4], -2.0 + (i % 4) * 0.48, 0.36 + Math.floor(i / 4) * 0.22, -0.7);
+        }
+        for (const x of [0.9, 1.9]) {
+          add(new THREE.BoxGeometry(0.1, 1.6, 0.1), rust, x, 1.04, -0.2);
+          add(new THREE.BoxGeometry(1.1, 0.08, 0.08), rust, x + 0.3, 1.8, -0.2);
+        }
+        add(new THREE.BoxGeometry(0.8, 0.5, 0.6), towerMat, -0.2, 0.49, -0.6);
+      } else {
+        const dome = new THREE.Mesh(
+          new THREE.SphereGeometry(1.15, 20, 10, 0, Math.PI * 1.35, 0, Math.PI / 2),
+          new THREE.MeshStandardMaterial({ color: '#b9a98f', roughness: 0.85, side: THREE.DoubleSide }),
+        );
+        dome.position.set(-0.4, 0.24, -0.1);
+        dome.rotation.y = 0.6;
+        dome.castShadow = true;
+        decor.add(dome);
+        for (let i = 0; i < 6; i++) {
+          const h = 0.3 + rnd() * 0.9;
+          add(new THREE.CylinderGeometry(0.09, 0.11, h, 8), concrete, 1.0 + (i % 3) * 0.45, 0.24 + h / 2, -0.6 + Math.floor(i / 3) * 0.7);
+        }
+        const slab = add(new THREE.BoxGeometry(1.0, 0.08, 0.6), concrete, 1.4, 0.4, 0.75, 0.3);
+        slab.rotation.z = 0.35;
+        // the league emblem, still glowing
+        const emblem = new THREE.Mesh(
+          new THREE.TorusGeometry(0.34, 0.05, 8, 24),
+          new THREE.MeshStandardMaterial({ color: PALETTE.gold, emissive: '#ffb000', emissiveIntensity: 1.2 }),
+        );
+        emblem.position.set(-0.4, 1.55, -0.1);
+        emblem.rotation.x = Math.PI / 2;
+        decor.add(emblem);
+      }
+
+      const info = DISTRICT_INFO[id];
+      const label = labelMesh(info.name, id === 'ruins' ? '#e23a4a' : id === 'harbor' ? '#1d8fe8' : '#ffb800', 3.5, info.text);
+      label.position.set(-0.5, 0.26, 1.85);
+      g.add(label);
+
+      const pips: THREE.Mesh[] = [];
+      for (let i = 0; i < 3; i++) {
+        const rim = new THREE.Mesh(CHAOS_RIM_GEO, INK_MAT);
+        rim.position.set(1.75 + i * 0.4, 0.3, 1.85);
+        g.add(rim);
+        const pip = new THREE.Mesh(
+          CHAOS_GEO,
+          new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#ff2040', emissiveIntensity: 0, roughness: 0.45 }),
+        );
+        pip.position.set(1.75 + i * 0.4, 0.36, 1.85);
+        g.add(pip);
+        pips.push(pip);
+      }
+      this.chaosPips.set(id, pips);
+      this.root.add(g);
+    }
+  }
+
+  private buildSeat(i: number): void {
+    const seat = this.seats[i];
+    const g = new THREE.Group();
+    g.position.copy(seat.origin);
+    g.rotation.y = seat.yaw;
+    const pad = new THREE.Mesh(
+      new THREE.PlaneGeometry(8.4, 2.9),
+      new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#ffd23a', emissiveIntensity: 0, transparent: true, opacity: 0.35 }),
+    );
+    pad.rotation.x = -Math.PI / 2;
+    pad.position.set(0, 0.01, 0);
+    g.add(pad);
+    this.seatGlow.push(pad);
+    const pips: THREE.Mesh[] = [];
+    // Ink bar behind the track so it reads on the busy illustrated map.
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.05, 0.62), INK_MAT);
+    bar.position.set(-3.6 + 4.5 * 0.42, 0.025, -1.75);
+    bar.receiveShadow = true;
+    g.add(bar);
+    for (let r = 0; r < 10; r++) {
+      const rim = new THREE.Mesh(PIP_RIM_GEO, INK_MAT);
+      rim.position.set(-3.6 + r * 0.42, 0.07, -1.75);
+      g.add(rim);
+      const pip = new THREE.Mesh(
+        PIP_GEO,
+        new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#ffb800', emissiveIntensity: 0, metalness: 0.1, roughness: 0.45 }),
+      );
+      pip.position.set(-3.6 + r * 0.42, 0.11, -1.75);
+      pip.castShadow = true;
+      g.add(pip);
+      pips.push(pip);
+    }
+    this.rankPips.push(pips);
+    const hero = new THREE.Mesh(new THREE.BoxGeometry(CARD_SIZE.w, CARD_SIZE.h * 2, CARD_SIZE.d), this.edgeMat);
+    hero.position.set(1.3, 0.05, -1.72);
+    hero.scale.setScalar(1.08);
+    hero.castShadow = true;
+    hero.receiveShadow = true;
+    hero.visible = false;
+    g.add(hero);
+    this.heroCards.push({ mesh: hero, key: '', flip: 0, to: 0 });
+    g.visible = false;
+    g.userData.seat = i;
+    this.root.add(g);
+  }
+
+  private seatGroup(i: number): THREE.Object3D {
+    return this.root.children.find((c) => c.userData.seat === i)!;
+  }
+
+  private makeStack(deck: Deck): THREE.Mesh {
+    const mats = [this.edgeMat, this.edgeMat, this.backMat(deck), this.edgeMat, this.edgeMat, this.edgeMat];
+    const m = new THREE.Mesh(new THREE.BoxGeometry(CARD_SIZE.w, 1, CARD_SIZE.d), mats);
+    m.position.copy(DECK_POS[deck]);
+    m.castShadow = m.receiveShadow = true;
+    this.root.add(m);
+    const label = labelMesh(deck === 'alarm' ? 'Alarm' : 'Arsenal', deck === 'alarm' ? '#ff4d5e' : '#4da3ff', 1.6);
+    label.position.set(DECK_POS[deck].x, 0.02, DECK_POS[deck].z + 1.05);
+    this.root.add(label);
+    return m;
+  }
+
+  private makeDiscardTop(): THREE.Mesh {
+    const m = new THREE.Mesh(this.cardGeo, this.edgeMat);
+    m.castShadow = true;
+    m.visible = false;
+    this.root.add(m);
+    return m;
+  }
+
+  private makeCombatRing(): THREE.Mesh {
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(2.3, 2.42, 64),
+      new THREE.MeshBasicMaterial({ color: '#ff3048', transparent: true, opacity: 0.45 }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.copy(COMBAT_POS).setY(0.015);
+    this.root.add(ring);
+    return ring;
+  }
+
+  private makeDie(): THREE.Mesh {
+    const values = [3, 4, 1, 6, 2, 5]; // px nx py ny pz nz (opposites sum to 7)
+    const mats = values.map((v) => {
+      const c = document.createElement('canvas');
+      c.width = c.height = 128;
+      const ctx = c.getContext('2d')!;
+      ctx.fillStyle = '#ffd23a';
+      ctx.fillRect(0, 0, 128, 128);
+      ctx.strokeStyle = '#1d5fd8';
+      ctx.lineWidth = 8;
+      ctx.strokeRect(6, 6, 116, 116);
+      ctx.fillStyle = '#0b1f36';
+      if (v === 1) {
+        ctx.fillStyle = '#ff4d5e';
+        ctx.font = `400 64px ${TITLE_FONT}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('KO', 64, 68);
+      } else {
+        const spots: Record<number, [number, number][]> = {
+          2: [[36, 36], [92, 92]],
+          3: [[32, 32], [64, 64], [96, 96]],
+          4: [[36, 36], [92, 36], [36, 92], [92, 92]],
+          5: [[34, 34], [94, 34], [64, 64], [34, 94], [94, 94]],
+          6: [[36, 30], [92, 30], [36, 64], [92, 64], [36, 98], [92, 98]],
+        };
+        for (const [x, y] of spots[v]) {
+          ctx.beginPath();
+          ctx.arc(x, y, 11, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      return new THREE.MeshStandardMaterial({ map: canvasTexture(c), roughness: 0.4 });
+    });
+    const die = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.62, 0.62), mats);
+    die.position.set(COMBAT_POS.x + 2.0, 0.31, COMBAT_POS.z + 2.2);
+    die.castShadow = true;
+    die.visible = false;
+    die.userData.values = values;
+    this.root.add(die);
+    return die;
+  }
+
+  private faceMat(defId: string): THREE.MeshStandardMaterial {
+    let m = this.faceMats.get(defId);
+    if (!m) {
+      m = new THREE.MeshStandardMaterial({ map: canvasTexture(cardFace(defId)), roughness: 0.55 });
+      this.faceMats.set(defId, m);
+    }
+    return m;
+  }
+
+  private backMat(deck: Deck): THREE.MeshStandardMaterial {
+    let m = this.backMats.get(deck);
+    if (!m) {
+      m = new THREE.MeshStandardMaterial({ map: canvasTexture(cardBack(deck)), roughness: 0.55 });
+      this.backMats.set(deck, m);
+    }
+    return m;
+  }
+
+  private makeCard(defId: string): THREE.Mesh {
+    const d = CARD_BY_ID[defId];
+    const mats = [this.edgeMat, this.edgeMat, this.faceMat(defId), this.backMat(d.deck), this.edgeMat, this.edgeMat];
+    const m = new THREE.Mesh(this.cardGeo, mats);
+    m.castShadow = true;
+    m.userData.defId = defId;
+    this.root.add(m);
+    return m;
+  }
+
+  // ------------------------------------------------------------ sync
+
+  private seatPoint(seatIdx: number, x: number, z: number, y = 0.02): { pos: THREE.Vector3; quat: THREE.Quaternion } {
+    const seat = this.seats[seatIdx];
+    const v = new THREE.Vector3(x, y, z).applyAxisAngle(new THREE.Vector3(0, 1, 0), seat.yaw).add(seat.origin);
+    return { pos: v, quat: quat(0, seat.yaw, 0) };
+  }
+
+  /** Bring the table in line with a state snapshot; new or moved cards tween. */
+  sync(s: GameState, last: Action | null): void {
+    const n = s.players.length;
+    this.seatOf = n === 3 ? [0, 1, 3] : [0, 1, 2, 3];
+    for (let i = 0; i < 4; i++) this.seatGroup(i).visible = this.seatOf.includes(i);
+
+    const targets = new Map<number, Target>();
+    // combat cards stand up facing the camera
+    if (s.combat) {
+      const vs = s.combat.villains;
+      const figure = s.combat.isShowdown && this.boss.loaded;
+      vs.forEach((v, i) => {
+        if (figure && v.uid === s.bossUid) {
+          // the miniature takes the stage; its card lies flat in front as the reference
+          targets.set(v.uid, { pos: new THREE.Vector3(COMBAT_POS.x + 2.7, 0.06, COMBAT_POS.z + 0.9), quat: quat(0, -0.2, 0), scale: 0.95 });
+          return;
+        }
+        const scale = v.uid === s.bossUid ? 2.7 : vs.length > 1 ? 1.9 : 2.3;
+        const x = COMBAT_POS.x + (i - (vs.length - 1) / 2) * 2.3;
+        targets.set(v.uid, { pos: new THREE.Vector3(x, 0.62 * scale, COMBAT_POS.z - 0.4), quat: quat(1.05, 0, 0), scale });
+        v.enhancers.forEach((e, k) => {
+          targets.set(e, { pos: new THREE.Vector3(x + 1.0 + k * 0.3, 0.04 + k * 0.02, COMBAT_POS.z + 1.2), quat: quat(0, 0.25, 0), scale: 0.9 });
+        });
+      });
+      s.combat.oneshots.forEach((o, k) => {
+        const side = o.side === 'heroes' ? 1 : -1;
+        targets.set(o.uid, { pos: new THREE.Vector3(side * (2.6 + k * 0.35), 0.04 + k * 0.02, COMBAT_POS.z + 1.5), quat: quat(0, side * -0.3, 0), scale: 0.9 });
+      });
+    }
+    // each player's tableau: ally, unit, powers, items
+    s.players.forEach((p, pi) => {
+      const seat = this.seatOf[pi];
+      const row: number[] = [];
+      if (p.ally !== null) row.push(p.ally);
+      if (p.unit !== null) row.push(p.unit);
+      row.push(...p.powers);
+      const items = p.items.map((i) => i.uid);
+      const all = [...row, ...items];
+      all.forEach((uid, k) => {
+        const equipped = p.items.find((i) => i.uid === uid)?.equipped ?? true;
+        const x = -3.5 + k * Math.min(0.92, ROW_WIDTH / Math.max(1, all.length - 1));
+        const { pos, quat: q } = this.seatPoint(seat, x, 0.1, 0.03 + k * 0.004);
+        if (!equipped) q.multiply(quat(0, Math.PI / 2, 0));
+        targets.set(uid, { pos, quat: q, scale: 0.85 });
+      });
+      // rank pips
+      this.rankPips[seat].forEach((pip, r) => {
+        const mat = pip.material as THREE.MeshStandardMaterial;
+        mat.emissiveIntensity = r < p.rank ? (p.finalist ? 0.9 : 0.45) : 0;
+        mat.color.set(r < p.rank ? '#ffc21a' : '#ffffff');
+        pip.position.y = r < p.rank ? 0.14 : 0.11;
+      });
+      const pick = this.heroPicks[pi];
+      const hc = this.heroCards[seat];
+      if (pick) {
+        const key = heroKey(pick);
+        if (hc.key !== key) {
+          const mat = (side: 'hero' | 'civilian') => new THREE.MeshStandardMaterial({ map: canvasTexture(heroFace(pick, side)), roughness: 0.55 });
+          const old = hc.mesh.material;
+          if (Array.isArray(old)) old.slice(2, 4).forEach((m) => { (m as THREE.MeshStandardMaterial).map?.dispose(); m.dispose(); });
+          hc.mesh.material = [this.edgeMat, this.edgeMat, mat('hero'), mat('civilian'), this.edgeMat, this.edgeMat];
+          hc.key = key;
+          hc.flip = hc.to = p.side === 'civilian' ? Math.PI : 0;
+        }
+        hc.to = p.side === 'civilian' ? Math.PI : 0;
+        if (this.reducedMotion) hc.flip = hc.to;
+      }
+      hc.mesh.visible = !!pick && !this.isBackRow(seat);
+      const glow = this.seatGlow[seat].material as THREE.MeshStandardMaterial;
+      glow.emissiveIntensity = pi === s.active && s.phase !== 'gameOver' ? 0.35 : 0;
+      glow.color.set(p.ko ? '#ffb3bb' : '#ffffff');
+    });
+
+    // spawn / move / retire card meshes
+    const spawnFrom = (uid: number): THREE.Vector3 => {
+      if (last?.t === 'kick' || uid === s.bossUid) return DECK_POS.alarm.clone().setY(0.6);
+      const prev = this.lastPositions.get(uid);
+      if (prev) return prev.clone();
+      const actor = last ? this.seatOf[last.p] : 0;
+      return this.seatPoint(actor, 0, 1.6, 1.2).pos;
+    };
+    const effect = (uid: number) => s.combat?.oneshots.find((o) => o.uid === uid);
+    const enhancer = (uid: number) => !!s.combat?.villains.some((v) => v.enhancers.includes(uid));
+    const villain = (uid: number) => uid !== s.bossUid && !!s.combat?.villains.some((v) => v.uid === uid);
+    for (const [uid, t] of targets) {
+      let mesh = this.cards.get(uid);
+      const isNew = !mesh;
+      if (!mesh) {
+        mesh = this.makeCard(s.cards[uid]);
+        mesh.position.copy(spawnFrom(uid));
+        mesh.quaternion.copy(quat(Math.PI, 0, 0)); // face down while flying
+        mesh.scale.setScalar(t.scale);
+        this.cards.set(uid, mesh);
+      }
+      const side = effect(uid)?.side;
+      if (isNew && (side || enhancer(uid))) {
+        this.tweenTo(mesh, t, 0.5, 2, { slam: true, onDone: () => this.vfx.boost(t.pos, side === 'heroes') });
+      } else if (isNew && villain(uid)) {
+        // the first villain lands with the clash effect; one called in later brings its own hit
+        const late = last?.t === 'wandering';
+        this.tweenTo(mesh, t, SLAM, 2.2, { slam: true, onDone: late ? () => this.vfx.boost(COMBAT_POS, false) : undefined });
+      } else this.tweenTo(mesh, t, 0.55, 1.2);
+    }
+    for (const [uid, mesh] of this.cards) {
+      if (targets.has(uid)) continue;
+      this.cards.delete(uid);
+      const deck = CARD_BY_ID[s.cards[uid]].deck;
+      const dest = s.discards[deck].includes(uid) ? DISCARD_POS[deck].clone().setY(0.1) : this.seatPoint(0, 0, 3.5, 1).pos;
+      const beaten = !s.combat && this.fight.stage === 'fight' && this.fight.uids.has(uid);
+      this.tweenTo(mesh, { pos: dest, quat: quat(0, 0.2, 0), scale: 0.9 }, 0.45, 0.8, {
+        delay: beaten ? 0.34 : 0,
+        onDone: () => this.root.remove(mesh),
+      });
+    }
+    this.fight.uids = new Set(s.combat ? [...s.combat.villains.flatMap((v) => [v.uid, ...v.enhancers]), ...s.combat.oneshots.map((o) => o.uid)] : []);
+    this.fight.stage = s.combat?.stage ?? '';
+    this.lastPositions = new Map([...targets].map(([u, t]) => [u, t.pos.clone()]));
+
+    // decks and discards
+    for (const deck of ['alarm', 'arsenal'] as Deck[]) {
+      const count = s.decks[deck].length;
+      const stack = this.deckStacks[deck];
+      const h = Math.max(0.01, count * 0.012);
+      stack.scale.y = h;
+      stack.position.y = h / 2;
+      stack.visible = count > 0;
+      const pile = s.discards[deck];
+      const top = this.discardTops[deck];
+      top.visible = pile.length > 0;
+      if (pile.length) {
+        const defId = s.cards[pile[pile.length - 1]];
+        top.material = [this.edgeMat, this.edgeMat, this.faceMat(defId), this.backMat(deck), this.edgeMat, this.edgeMat];
+        top.position.copy(DISCARD_POS[deck]).setY(Math.min(0.4, pile.length * 0.006) + 0.01);
+        top.rotation.set(0, 0.12, 0);
+      }
+    }
+
+    // districts
+    for (const d of s.districts) {
+      this.chaosPips.get(d.id)!.forEach((pip, i) => {
+        const cm = pip.material as THREE.MeshStandardMaterial;
+        cm.emissiveIntensity = i < d.chaos ? 0.9 : 0;
+        cm.color.set(i < d.chaos ? '#ff2a3c' : '#ffffff');
+      });
+    }
+
+    // Sorotan Media: a literal spotlight on the leader's seat
+    const holder = spotlightHolder(s);
+    if (this.drone.loaded) {
+      this.setDroneHolder(holder);
+    } else if (holder !== null) {
+      const o = this.seats[this.seatOf[holder]].origin;
+      this.spot.position.set(o.x * 0.6, 10, o.z * 0.6);
+      this.spot.target.position.copy(o);
+      this.spot.intensity = 260;
+    } else {
+      this.spot.intensity = 0;
+    }
+    this.combatRing.visible = s.combat !== null;
+    if (s.combat?.isShowdown) {
+      if (!this.bossOnStage) this.setBossPhase('enter');
+    } else if (this.bossOnStage) {
+      this.setBossPhase('exit');
+    }
+    const ringMat = this.combatRing.material as THREE.MeshBasicMaterial;
+    ringMat.color.set(s.combat?.isShowdown ? PALETTE.gold : '#ff4d5e');
+  }
+
+  private tweenTo(
+    obj: THREE.Object3D,
+    t: Target,
+    dur: number,
+    arc: number,
+    { delay = 0, slam = false, onDone }: { delay?: number; slam?: boolean; onDone?: () => void } = {},
+  ): void {
+    // already on its way there: let it finish instead of restarting from mid-air
+    if (
+      !this.reducedMotion &&
+      this.tweens.some((w) => w.obj === obj && w.toPos.distanceTo(t.pos) < 0.001 && w.toQuat.angleTo(t.quat) < 0.001 && w.toScale === t.scale)
+    )
+      return;
+    for (let i = this.tweens.length - 1; i >= 0; i--) if (this.tweens[i].obj === obj) this.tweens.splice(i, 1);
+    if (this.reducedMotion) {
+      obj.position.copy(t.pos);
+      obj.quaternion.copy(t.quat);
+      obj.scale.setScalar(t.scale);
+      onDone?.();
+      return;
+    }
+    const same = obj.position.distanceTo(t.pos) < 0.001 && obj.quaternion.angleTo(t.quat) < 0.001 && Math.abs(obj.scale.x - t.scale) < 0.001;
+    if (same) return;
+    this.tweens.push({
+      obj,
+      fromPos: obj.position.clone(),
+      toPos: t.pos.clone(),
+      fromQuat: obj.quaternion.clone(),
+      toQuat: t.quat.clone(),
+      fromScale: obj.scale.x,
+      toScale: t.scale,
+      t: 0,
+      dur,
+      arc,
+      delay,
+      slam,
+      onDone,
+    });
+  }
+
+  // ------------------------------------------------------------ events
+
+  /** Play a batch of engine events as one short sequence: roll, fight, streets, Rank. */
+  onEvents(events: GameEvent[]): void {
+    const seat = (player: number) => this.seats[this.seatOf[player]].origin;
+    // Rank chevrons climb in front of the seat, clear of the near player's buttons
+    const front = (player: number) => seat(player).clone().lerp(COMBAT_POS, 0.4);
+    let at = 0; // seconds into the sequence
+    let lettered = 0; // when the last lettered burst has cleared the pad
+    for (const e of events) {
+      if (e.type === 'combatStart') {
+        // the dust rises 0.3 s into the clash: line it up with the card landing
+        this.vfx.clash(COMBAT_POS, this.bossOnStage ? at : at + SLAM - 0.3);
+      } else if (e.type === 'combatResult') {
+        if (this.bossOnStage) {
+          this.setBossPhase(e.won ? 'defeat' : 'triumph');
+          this.vfx.lightning(COMBAT_POS, at);
+        }
+        if (e.won) this.vfx.win(COMBAT_POS, at);
+        else this.vfx.loss(COMBAT_POS, at);
+        lettered = at + 1.2;
+        at += 0.45;
+      } else if (e.type === 'dice') {
+        this.rollDie(e.value);
+        at += this.reducedMotion ? 0 : DIE_ROLL; // the result shows once the die lands
+        if (e.success) this.vfx.dash(COMBAT_POS, seat(e.player), at);
+        else this.vfx.slash(COMBAT_POS, at);
+        at += 0.25;
+      } else if (e.type === 'ko') {
+        this.vfx.ko(seat(e.player), at);
+        at += 0.3;
+      } else if (e.type === 'chaos') {
+        if (e.to > e.from) this.vfx.chaosUp(DISTRICT_POS[e.district], at);
+        else if (e.to < e.from) this.vfx.chaosDown(DISTRICT_POS[e.district], at);
+        at += 0.15;
+      } else if (e.type === 'rankChange' && e.to > e.from) {
+        this.vfx.rankUp(front(e.player), e.to - e.from, Math.max(at, lettered));
+      } else if (e.type === 'win') {
+        this.vfx.victory(seat(e.player), Math.max(at, lettered));
+      }
+    }
+  }
+
+  private pulse(at: THREE.Vector3, color: string, grow: number): void {
+    if (this.reducedMotion) return;
+    const mesh = new THREE.Mesh(
+      new THREE.RingGeometry(0.6, 0.85, 48),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, depthWrite: false, blending: THREE.AdditiveBlending }),
+    );
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.copy(at).setY(0.05);
+    this.root.add(mesh);
+    this.pulses.push({ mesh, t: 0, dur: 0.8, grow });
+  }
+
+  private rollDie(value: number): void {
+    const values: number[] = this.die.userData.values;
+    const face = values.indexOf(value);
+    const up: [number, number, number][] = [
+      [0, 0, Math.PI / 2],
+      [0, 0, -Math.PI / 2],
+      [0, 0, 0],
+      [Math.PI, 0, 0],
+      [-Math.PI / 2, 0, 0],
+      [Math.PI / 2, 0, 0],
+    ];
+    const [x, , z] = up[face];
+    const to = new THREE.Quaternion().setFromEuler(new THREE.Euler(x, 0.4, z, 'YXZ'));
+    this.die.visible = true;
+    if (this.reducedMotion) {
+      this.die.quaternion.copy(to);
+      this.die.position.y = 0.31;
+      return;
+    }
+    this.dieAnim = { t: 0, dur: DIE_ROLL, from: this.die.quaternion.clone(), to, spin: new THREE.Vector3(7.1, 5.3, 6.2) };
+  }
+
+  /**
+   * Compile shaders while the title is up. The boss brings two lights, and a new light count
+   * needs new programs for every lit material, so both set-ups are built ahead.
+   */
+  precompile(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
+    const sample = this.makeCard('v_preman'); // no card is on the table yet
+    const shown = this.boss.root.visible;
+    for (const on of [true, false]) {
+      this.boss.root.visible = on;
+      renderer.compile(this.scene, camera);
+    }
+    this.boss.root.visible = shown;
+    this.root.remove(sample);
+  }
+
+  hideDie(): void {
+    this.die.visible = false;
+  }
+
+  // ------------------------------------------------------------ interaction
+
+  /** Keep fog relative to the camera so far (portrait) framings stay readable. */
+  private isBackRow(seat: number): boolean {
+    return this.seats === PORTRAIT_SEATS && seat % 2 === 1;
+  }
+
+  /** Move the side seats for upright screens. Returns true when the cards need a new sync. */
+  setPortrait(on: boolean): boolean {
+    const next = on ? PORTRAIT_SEATS : TABLE_SEATS;
+    if (next === this.seats) return false;
+    this.seats = next;
+    this.seats.forEach((seat, i) => {
+      const g = this.seatGroup(i);
+      g.position.copy(seat.origin);
+      g.rotation.y = seat.yaw;
+      const back = this.isBackRow(i);
+      // the back row keeps only its cards; Rank is on the player chips
+      for (const part of g.children) if (part !== this.seatGlow[i] && part !== this.heroCards[i].mesh) part.visible = !back;
+      this.seatGlow[i].scale.y = back ? 0.48 : 1;
+    });
+    this.drone.holder = null; // hover again at the moved seat
+    return true;
+  }
+
+  /** Screen band left free by the HUD, in -1 to 1 units. */
+  setFreeBand(bottom: number, top: number): void {
+    this.vfx.free.bottom = bottom;
+    this.vfx.free.top = top;
+  }
+
+  setViewDistance(d: number): void {
+    const fog = this.scene.fog as THREE.Fog;
+    fog.near = d + 6;
+    fog.far = d + 26;
+  }
+
+  setDistrictChoice(on: boolean): void {
+    this.districtChoice = on;
+    if (!on) this.hoverDistrict = null;
+  }
+
+  setHover(id: DistrictId | null): void {
+    this.hoverDistrict = id;
+  }
+
+  private async loadTableMap(): Promise<void> {
+    try {
+      const tex = await new THREE.TextureLoader().loadAsync(import.meta.env.BASE_URL + TABLE_MAP);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 16; // three.js clamps to the GPU maximum
+      const old = this.tableMat.map;
+      this.tableMat.map = tex;
+      this.tableMat.needsUpdate = true;
+      old?.dispose();
+      this.modelsLoaded.push('table-map');
+    } catch (err) {
+      console.warn('Table map failed, keeping the drawn map', err);
+    }
+  }
+
+  private buildBoss(): void {
+    const b = this.boss;
+    b.root.position.set(COMBAT_POS.x, 0, COMBAT_POS.z + 0.1);
+    b.portal.rotation.x = -Math.PI / 2;
+    b.portal.position.y = 0.03;
+    b.light.position.set(0.6, 3.6, 3.2); // front key light toward the camera side
+    b.rim.position.set(0, 0.6, -1.2); // portal glow behind and below
+    b.figure.rotation.order = 'YXZ';
+    b.root.add(b.portal, b.figure, b.light, b.rim);
+    b.root.visible = false;
+    this.root.add(b.root);
+  }
+
+  private buildDrone(): void {
+    const d = this.drone;
+    d.lens.position.y = -1.75; // beam cone hangs under the camera toward the seat
+    d.root.add(d.body, d.lens);
+    d.root.visible = false;
+    d.root.position.set(0, 12, 0);
+    this.root.add(d.root);
+  }
+
+  private async loadDrone(): Promise<void> {
+    try {
+      const gltf = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(import.meta.env.BASE_URL + DRONE_MODEL);
+      const model = gltf.scene;
+      const box = new THREE.Box3().setFromObject(model);
+      const size = box.getSize(new THREE.Vector3());
+      const center = box.getCenter(new THREE.Vector3());
+      const scale = DRONE_WIDTH / Math.max(size.x, size.z);
+      model.scale.setScalar(scale);
+      model.position.set(-center.x * scale, -center.y * scale, -center.z * scale);
+      prepareGenerated(model);
+      this.drone.body.add(model);
+      this.drone.loaded = true;
+      this.modelsLoaded.push('drone');
+    } catch (err) {
+      console.warn('Drone model failed, the plain spotlight stays', err);
+    }
+  }
+
+  /** Fly the drone to a new leader, or away when nobody holds Sorotan Media. */
+  private setDroneHolder(holder: number | null): void {
+    const d = this.drone;
+    if (holder === d.holder) return;
+    d.holder = holder;
+    d.from.copy(d.root.position);
+    if (holder === null) {
+      d.to.copy(d.root.position).setY(12);
+      d.leaving = true;
+    } else {
+      const o = this.seats[this.seatOf[holder]].origin;
+      d.look.copy(o);
+      // hover beside the seat's tableau, clear of the combat pad and the hand
+      d.to.copy(this.seatPoint(this.seatOf[holder], 4.6, -0.4, DRONE_ALT).pos);
+      // the far seat sits under the top HUD: pull its hover point toward the table centre
+      if (d.to.z < -3) d.to.set(-4.6, 2.0, -2.2);
+      if (!d.root.visible) d.from.copy(d.to).setY(12); // arrive from the sky
+      d.root.visible = true;
+      d.leaving = false;
+    }
+    d.t = this.reducedMotion ? 1 : 0;
+  }
+
+  private updateDrone(dt: number): void {
+    const d = this.drone;
+    if (!d.root.visible) return;
+    d.t = Math.min(1, d.t + dt / 1.4);
+    const k = easeOut(d.t);
+    const tt = this.time;
+    const bob = this.reducedMotion ? 0 : Math.sin(tt * 2.2) * 0.12;
+    d.root.position.lerpVectors(d.from, d.to, k);
+    d.root.position.y += bob + Math.sin(Math.PI * d.t) * 0.8;
+    // face the seat, bank into the flight, tilt the lens down at the player
+    const yaw = Math.atan2(d.look.x - d.root.position.x, d.look.z - d.root.position.z);
+    const bank = (1 - k) * Math.sin(Math.PI * d.t) * 0.35;
+    d.body.rotation.set(0.32 + (this.reducedMotion ? 0 : Math.sin(tt * 1.3) * 0.04), yaw, bank, 'YXZ');
+    // the beam points from the drone to the seat
+    const toSeat = new THREE.Vector3().subVectors(d.look, d.root.position);
+    d.lens.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), toSeat.clone().normalize());
+    d.lens.position.copy(toSeat.clone().multiplyScalar(0.5));
+    d.lens.scale.set(1, toSeat.length() / 3.2, 1);
+    (d.lens.material as THREE.MeshBasicMaterial).opacity = d.leaving ? 0 : 0.13 * k;
+    this.spot.position.copy(d.root.position);
+    this.spot.target.position.copy(d.look);
+    this.spot.intensity = d.leaving ? 0 : 200 * k;
+    if (d.leaving && d.t >= 1) d.root.visible = false;
+  }
+
+  private async loadBoss(): Promise<void> {
+    try {
+      const gltf = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(import.meta.env.BASE_URL + BOSS_MODEL);
+      const model = gltf.scene;
+      const box = new THREE.Box3().setFromObject(model);
+      const size = box.getSize(new THREE.Vector3());
+      const center = box.getCenter(new THREE.Vector3());
+      const scale = BOSS_HEIGHT / size.y;
+      model.scale.setScalar(scale);
+      model.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+      prepareGenerated(model);
+      this.boss.figure.add(model);
+      this.boss.loaded = true;
+      this.modelsLoaded.push('boss');
+    } catch (err) {
+      console.warn('Boss model failed, the Rift card stands in for it', err);
+    }
+  }
+
+  private setBossPhase(phase: BossPhase): void {
+    const b = this.boss;
+    if (!b.loaded || b.phase === phase) return;
+    b.phase = phase;
+    b.t = 0;
+    b.root.visible = true;
+    if (phase === 'triumph') this.pulse(b.root.position, '#a855ff', 3);
+    if (phase === 'defeat') {
+      this.pulse(b.root.position, PALETTE.gold, 4.5);
+      this.shake = Math.max(this.shake, 0.55);
+    }
+  }
+
+  /** Code-driven boss motion: rise from the portal, hover, flinch on a win, sink on defeat. */
+  private updateBoss(dt: number): void {
+    const b = this.boss;
+    if (!b.loaded || b.phase === 'hidden') return;
+    const portal = b.portal.material as THREE.MeshBasicMaterial;
+    const fig = b.figure;
+    const tt = this.time;
+    const dur: Record<BossPhase, number> = { hidden: 1, enter: 1.3, idle: 1, triumph: 0.8, defeat: 1.6, exit: 0.8 };
+    b.t += this.reducedMotion ? 1 : dt / dur[b.phase];
+    const k = Math.min(1, b.t);
+    const hover = this.reducedMotion ? 0 : Math.sin(tt * 1.6) * 0.08;
+    const sway = this.reducedMotion ? 0 : Math.sin(tt * 0.7) * 0.14;
+    b.portal.rotation.z += dt * 0.8;
+    switch (b.phase) {
+      case 'enter': {
+        const e = easeOut(k);
+        fig.position.set(0, -BOSS_HEIGHT * (1 - e), 0);
+        fig.rotation.set(-0.18 * e, (1 - e) * Math.PI * 1.5, 0);
+        fig.scale.setScalar(0.6 + 0.4 * e);
+        b.portal.scale.setScalar(0.2 + 0.8 * e);
+        portal.opacity = 0.55 * e;
+        b.light.intensity = 9 * e;
+        b.rim.intensity = 10 * e;
+        if (k >= 1) this.setBossPhase('idle');
+        break;
+      }
+      case 'idle':
+        fig.position.set(0, 0.15 + hover, 0);
+        fig.rotation.set(-0.18, sway, 0);
+        fig.scale.setScalar(1);
+        b.portal.scale.setScalar(1);
+        portal.opacity = 0.4 + 0.15 * Math.sin(tt * 3);
+        b.light.intensity = 9;
+        b.rim.intensity = 8 + 3 * Math.sin(tt * 4.3);
+        break;
+      case 'triumph': {
+        const bump = Math.sin(k * Math.PI);
+        fig.position.set(0, 0.15 + hover + bump * 0.35, 0);
+        fig.scale.setScalar(1 + bump * 0.12);
+        b.rim.intensity = 8 + bump * 18;
+        if (k >= 1) this.setBossPhase('idle');
+        break;
+      }
+      case 'defeat': {
+        const jitter = this.reducedMotion ? 0 : Math.sin(tt * 70) * 0.12 * (1 - k);
+        const fall = easeOut(Math.max(0, (k - 0.35) / 0.65));
+        fig.position.set(jitter, 0.15 - fall * BOSS_HEIGHT, 0);
+        fig.rotation.set(-0.18 - 0.5 * fall, sway * (1 - k), 0.25 * fall);
+        b.portal.scale.setScalar(1 + 0.6 * k);
+        portal.opacity = 0.9 * (1 - k);
+        b.light.intensity = 9 * (1 - k);
+        b.rim.intensity = 20 * (1 - k);
+        if (k >= 1) this.hideBoss();
+        break;
+      }
+      case 'exit': {
+        const e = easeOut(k);
+        fig.position.set(0, 0.15 - e * BOSS_HEIGHT, 0);
+        b.portal.scale.setScalar(1 - 0.8 * e);
+        portal.opacity = 0.6 * (1 - e);
+        b.light.intensity = 9 * (1 - e);
+        b.rim.intensity = 8 * (1 - e);
+        if (k >= 1) this.hideBoss();
+        break;
+      }
+    }
+  }
+
+  private hideBoss(): void {
+    this.boss.phase = 'hidden';
+    this.boss.root.visible = false;
+    this.boss.light.intensity = 0;
+    this.boss.rim.intensity = 0;
+  }
+
+  /** Boss is on the table (entering, hovering or reacting), not sinking away. */
+  private get bossOnStage(): boolean {
+    return ['enter', 'idle', 'triumph'].includes(this.boss.phase);
+  }
+
+  /** Swap procedural district props for authored GLB dioramas where one exists. */
+  private async loadDistrictModels(): Promise<void> {
+    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+    const base = import.meta.env.BASE_URL;
+    await Promise.all(
+      (Object.entries(DISTRICT_MODELS) as [DistrictId, string][]).map(async ([id, file]) => {
+        try {
+          const gltf = await loader.loadAsync(base + file);
+          const model = gltf.scene;
+          const box = new THREE.Box3().setFromObject(model);
+          const size = box.getSize(new THREE.Vector3());
+          const scale = Math.min(DIORAMA_FIT.w / size.x, DIORAMA_FIT.d / size.z);
+          model.scale.setScalar(scale);
+          const center = box.getCenter(new THREE.Vector3());
+          model.position.set(-center.x * scale, 0.24 - box.min.y * scale, -center.z * scale + DIORAMA_FIT.z);
+          prepareGenerated(model, (m) => (m.userData.district = id));
+          const decor = this.districtDecor.get(id)!;
+          decor.clear();
+          decor.add(model);
+          // Shrink the click/highlight plinth to the model's footprint so no empty slab shows.
+          const plinth = this.districtBases.get(id)!;
+          plinth.scale.set((size.x * scale + 0.3) / 5.0, 0.6, (size.z * scale + 0.3) / 2.9);
+          plinth.position.set(0, 0.07, DIORAMA_FIT.z);
+          model.position.y -= 0.1;
+          (plinth.material as THREE.MeshStandardMaterial).color.set('#1d5fd8');
+          this.modelsLoaded.push(id);
+        } catch (err) {
+          console.warn(`District model ${file} failed, keeping procedural props`, err);
+        }
+      }),
+    );
+  }
+
+  pickDistrict(raycaster: THREE.Raycaster): DistrictId | null {
+    const hits = raycaster.intersectObjects([...this.root.children.filter((c) => c instanceof THREE.Group && c.children.some((m) => m.userData.district))], true);
+    for (const h of hits) {
+      const id = h.object.userData.district as DistrictId | undefined;
+      if (id) return id;
+    }
+    return null;
+  }
+
+  /** Finish every card tween now (test states and screenshots). */
+  settle(camera: THREE.Camera): void {
+    for (const tw of this.tweens) {
+      tw.t = Math.max(tw.t, 1);
+      tw.delay = 0;
+    }
+    if (this.boss.phase === 'enter') this.boss.t = 1;
+    this.drone.t = 1;
+    for (const hc of this.heroCards) hc.flip = hc.to;
+    this.update(0, camera);
+    this.vfx.clear(); // after the cards land, so their hits are dropped too
+    this.shake = 0;
+    this.hit.hold = 0;
+  }
+
+  // ------------------------------------------------------------ frame
+
+  /** Hero ID picks by player id; the table shows them from the next sync. */
+  setHeroes(picks: HeroPick[]): void {
+    this.heroPicks = picks;
+  }
+
+  private updateHeroCards(dt: number): void {
+    for (const hc of this.heroCards) {
+      if (hc.flip !== hc.to) {
+        const step = dt * Math.PI * 2.2;
+        hc.flip = Math.abs(hc.to - hc.flip) <= step ? hc.to : hc.flip + Math.sign(hc.to - hc.flip) * step;
+      }
+      hc.mesh.rotation.z = hc.flip;
+      hc.mesh.position.y = 0.05 + Math.sin(hc.flip) * 0.55;
+    }
+  }
+
+  update(frameDt: number, camera: THREE.Camera): void {
+    this.time += this.reducedMotion ? 0 : frameDt;
+    // hit stop: cards and effects freeze for a few frames on a heavy blow, the shake carries on
+    let dt = frameDt;
+    if (this.hit.hold > 0) {
+      if (this.hit.wait > 0) this.hit.wait -= frameDt;
+      else {
+        this.hit.hold -= frameDt;
+        dt = 0;
+      }
+    }
+    this.updateHeroCards(dt);
+    for (let i = this.tweens.length - 1; i >= 0; i--) {
+      const tw = this.tweens[i];
+      if (tw.delay > 0) {
+        tw.delay -= dt;
+        tw.obj.position.copy(tw.fromPos).x += tw.delay > 0 ? Math.sin(this.time * 95) * 0.07 : 0;
+        continue;
+      }
+      tw.t += dt / tw.dur;
+      const p = Math.min(1, tw.t);
+      let k = easeOut(p);
+      let turn = k;
+      let lift = Math.sin(Math.PI * p) * 0.5;
+      if (tw.slam) {
+        const drop = clamp01((p - 0.78) / 0.22) ** 2;
+        turn = easeOut(clamp01(p / 0.6));
+        k = 0.92 * turn + 0.08 * drop;
+        lift = turn * (1 - drop);
+      }
+      tw.obj.position.lerpVectors(tw.fromPos, tw.toPos, k);
+      tw.obj.position.y += lift * tw.arc;
+      tw.obj.quaternion.slerpQuaternions(tw.fromQuat, tw.toQuat, turn);
+      tw.obj.scale.setScalar(tw.fromScale + (tw.toScale - tw.fromScale) * k);
+      if (tw.t >= 1) {
+        this.tweens.splice(i, 1);
+        tw.onDone?.();
+      }
+    }
+    for (let i = this.pulses.length - 1; i >= 0; i--) {
+      const p = this.pulses[i];
+      p.t += dt / p.dur;
+      const s = 1 + p.grow * easeOut(p.t);
+      p.mesh.scale.set(s, s, s);
+      (p.mesh.material as THREE.MeshBasicMaterial).opacity = 0.9 * (1 - p.t);
+      if (p.t >= 1) {
+        this.root.remove(p.mesh);
+        p.mesh.geometry.dispose();
+        (p.mesh.material as THREE.Material).dispose();
+        this.pulses.splice(i, 1);
+      }
+    }
+    if (this.dieAnim) {
+      const a = this.dieAnim;
+      a.t += dt / a.dur;
+      const k = Math.min(1, a.t);
+      const spin = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(a.spin.x * (1 - k) * k * 4, a.spin.y * (1 - k) * k * 4, a.spin.z * (1 - k) * k * 4),
+      );
+      this.die.quaternion.slerpQuaternions(a.from, a.to, easeOut(k)).multiply(spin);
+      this.die.position.y = 0.31 + Math.abs(Math.sin(k * Math.PI * 2.5)) * (1 - k) * 1.4;
+      if (a.t >= 1) {
+        this.die.quaternion.copy(a.to);
+        this.die.position.y = 0.31;
+        this.dieAnim = null;
+      }
+    }
+    // siren sweep and district highlight
+    const tt = this.time;
+    this.sirens[0].intensity = 2 + Math.max(0, Math.sin(tt * 3)) * 5;
+    this.sirens[1].intensity = 2 + Math.max(0, Math.sin(tt * 3 + Math.PI)) * 5;
+    for (const [id, base] of this.districtBases) {
+      const mat = base.material as THREE.MeshStandardMaterial;
+      const hot = this.districtChoice ? (id === this.hoverDistrict ? 0.9 : 0.25 + 0.15 * Math.sin(tt * 4)) : 0;
+      mat.emissiveIntensity = hot;
+    }
+    (this.combatRing.material as THREE.MeshBasicMaterial).opacity = 0.45 + 0.15 * Math.sin(tt * 5);
+    this.updateBoss(dt);
+    this.updateDrone(dt);
+    this.vfx.update(dt, camera);
+    // camera shake
+    if (this.shake > 0 && !this.reducedMotion) {
+      const amp = this.shake * this.shake * 0.25;
+      camera.position.x += (Math.sin(tt * 61) + Math.sin(tt * 37)) * amp;
+      camera.position.y += Math.sin(tt * 53) * amp;
+      this.shake = Math.max(0, this.shake - frameDt * 1.6);
+    }
+  }
+
+  get animating(): boolean {
+    return this.tweens.length > 0 || this.dieAnim !== null || this.pulses.length > 0 || this.vfx.active || ['enter', 'triumph', 'defeat', 'exit'].includes(this.boss.phase);
+  }
+
+  dispose(): void {
+    this.vfx.dispose();
+    this.root.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        o.geometry.dispose();
+        const m = o.material;
+        (Array.isArray(m) ? m : [m]).forEach((x) => {
+          (x as THREE.MeshStandardMaterial).map?.dispose();
+          x.dispose();
+        });
+      }
+    });
+    this.scene.remove(this.root);
+  }
+}

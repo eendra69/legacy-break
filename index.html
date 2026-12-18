@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#2f8ff0" />
+    <link rel="icon" href="data:," />
+    <title>Legacy Break — Noblemure City</title>
+      <!-- card illustrations: fetched with the page so cards paint without a delay -->
+    <link rel="preload" as="image" type="image/webp" href="cards/v_preman.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/v_penyelundup.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/v_penembak.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/v_drone.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/v_static.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/v_ironclad.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/v_null.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/v_mesin.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/v_kaiju.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/v_lastri.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/a_talia.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/a_torque.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/a_ghost.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/a_relay.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/a_undertow.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/a_patch.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/a_keystone.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/a_rivet.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/a_echo9.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/a_hale.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/a_vox.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/a_rook.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/a_kade.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/i_topeng.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/i_helm.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/i_kevlar.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/i_exo.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/i_boots.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/i_gauntlet.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/i_drone.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/i_ion.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/o_flash.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/o_stim.webp" />
+    <link rel="preload" as="image" type="image/webp" href="cards/o_asap.webp" />
+    <link rel="preload" as="image" type="image/webp" href="heroes/hero_legacy_m.webp" />
+    <link rel="preload" as="image" type="image/webp" href="heroes/hero_legacy_f.webp" />
+    <link rel="preload" as="image" type="image/webp" href="heroes/hero_sidekick_m.webp" />
+    <link rel="preload" as="image" type="image/webp" href="heroes/hero_sidekick_f.webp" />
+    <link rel="preload" as="image" type="image/webp" href="heroes/hero_awakened_m.webp" />
+    <link rel="preload" as="image" type="image/webp" href="heroes/hero_awakened_f.webp" />
+    <link rel="preload" as="image" type="image/webp" href="heroes/hero_kph_m.webp" />
+    <link rel="preload" as="image" type="image/webp" href="heroes/hero_kph_f.webp" />
+  </head>
+  <body>
+    <main id="app">
+      <canvas id="game-canvas" aria-label="Legacy Break game table"></canvas>
+      <div id="ui">
+        <header id="players" aria-label="Team Leader candidates"></header>
+        <section id="combat" aria-live="polite" hidden></section>
+        <button type="button" id="menu-btn" aria-label="Pause and settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v3.4H3zM3 10.3h18v3.4H3zM3 15.6h18V19H3z" /></svg></button>
+        <aside id="log" aria-label="Event log">
+          <button type="button" id="log-toggle" aria-label="Show log">Log</button>
+          <ol id="log-list"></ol>
+        </aside>
+        <div id="bottom">
+          <div id="banner" role="status" aria-live="polite"></div>
+          <div id="actions" aria-label="Actions"></div>
+          <div id="hand" aria-label="Cards in your hand"></div>
+        </div>
+        <div id="card-menu" role="dialog" hidden></div>
+        <div id="modal" class="modal" hidden></div>
+      </div>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
