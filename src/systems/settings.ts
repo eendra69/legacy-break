@@ -4,8 +4,10 @@ export type Speed = 'slow' | 'normal' | 'fast';
 export type Motion = 'system' | 'reduced' | 'full';
 
 export interface Settings {
-  /** 0 to 100; 0 is silent. */
+  /** Sound effects, 0 to 100; 0 is silent. */
   volume: number;
+  /** Music, 0 to 100; 0 is silent. */
+  music: number;
   speed: Speed;
   motion: Motion;
 }
@@ -18,14 +20,19 @@ export const PACE: Record<Speed, { wait: number; motion: number }> = {
 };
 
 const KEY = 'legacy-break:settings';
-const DEFAULTS: Settings = { volume: 80, speed: 'normal', motion: 'system' };
+const DEFAULTS: Settings = { volume: 80, music: 60, speed: 'normal', motion: 'system' };
+
+const percent = (raw: unknown, fallback: number): number => {
+  const n = Number(raw ?? fallback);
+  return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : fallback;
+};
 
 export function loadSettings(): Settings {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Settings> | null;
-    const volume = Number(raw?.volume ?? DEFAULTS.volume);
     return {
-      volume: Number.isFinite(volume) ? Math.min(100, Math.max(0, volume)) : DEFAULTS.volume,
+      volume: percent(raw?.volume, DEFAULTS.volume),
+      music: percent(raw?.music, DEFAULTS.music),
       speed: raw?.speed && raw.speed in PACE ? raw.speed : DEFAULTS.speed,
       motion: raw?.motion && ['system', 'reduced', 'full'].includes(raw.motion) ? raw.motion : DEFAULTS.motion,
     };

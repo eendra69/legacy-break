@@ -4,6 +4,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { CARD_BY_ID } from '../rules/cards';
 import { DISTRICT_IDS, DISTRICT_INFO, spotlightHolder } from '../rules/engine';
 import type { Action, Deck, DistrictId, GameEvent, GameState } from '../rules/types';
+import type { CueName } from '../audio/cues';
 import { BODY_FONT, cardBack, cardFace, heroFace, PALETTE, TITLE_FONT } from './cardArt';
 import { heroKey, type HeroPick } from './heroes';
 import { CombatVfx } from '../vfx/CombatVfx';
@@ -273,6 +274,9 @@ export class TableScene {
   private shake = 0;
   private lastPositions = new Map<number, THREE.Vector3>();
   private calm = false;
+  /** Sounds waiting for their moment, on the same clock as the effects. */
+  private sounds: { t: number; name: CueName }[] = [];
+  onSound: (name: CueName) => void = () => undefined;
   private seats = TABLE_SEATS;
   readonly vfx = new CombatVfx(TITLE_FONT, (amount) => {
     this.shake = Math.max(this.shake, amount);
@@ -796,12 +800,29 @@ export class TableScene {
       }
       const side = effect(uid)?.side;
       if (isNew && (side || enhancer(uid))) {
-        this.tweenTo(mesh, t, 0.5, 2, { slam: true, onDone: () => this.vfx.boost(t.pos, side === 'heroes') });
+        this.tweenTo(mesh, t, 0.5, 2, {
+          slam: true,
+          onDone: () => {
+            this.vfx.boost(t.pos, side === 'heroes');
+            this.sound(side === 'heroes' ? 'boostHero' : 'boostVillain');
+          },
+        });
       } else if (isNew && villain(uid)) {
         // the first villain lands with the clash effect; one called in later brings its own hit
         const late = last?.t === 'wandering';
-        this.tweenTo(mesh, t, SLAM, 2.2, { slam: true, onDone: late ? () => this.vfx.boost(COMBAT_POS, false) : undefined });
-      } else this.tweenTo(mesh, t, 0.55, 1.2);
+        this.tweenTo(mesh, t, SLAM, 2.2, {
+          slam: true,
+          onDone: late
+            ? () => {
+                this.vfx.boost(COMBAT_POS, false);
+                this.sound('clash');
+              }
+            : undefined,
+        });
+      } else {
+        this.tweenTo(mesh, t, 0.55, 1.2);
+        if (isNew && last) this.sound('place', this.reducedMotion ? 0 : 0.42);
+      }
     }
     for (const [uid, mesh] of this.cards) {
       if (targets.has(uid)) continue;
@@ -910,6 +931,10 @@ export class TableScene {
 
   // ------------------------------------------------------------ events
 
+  private sound(name: CueName, delay = 0): void {
+    if (!this.sounds.some((x) => x.name === name && Math.abs(x.t - delay) < 0.05)) this.sounds.push({ t: delay, name });
+  }
+
   /** Play a batch of engine events as one short sequence: roll, fight, streets, Rank. */
   onEvents(events: GameEvent[]): void {
     const seat = (player: number) => this.seats[this.seatOf[player]].origin;
@@ -921,32 +946,42 @@ export class TableScene {
       if (e.type === 'combatStart') {
         // the dust rises 0.3 s into the clash: line it up with the card landing
         this.vfx.clash(COMBAT_POS, this.bossOnStage ? at : at + SLAM - 0.3);
+        if (this.bossOnStage) this.sound('boss');
+        else this.sound('clash', this.reducedMotion ? 0 : at + SLAM);
       } else if (e.type === 'combatResult') {
         if (this.bossOnStage) {
           this.setBossPhase(e.won ? 'defeat' : 'triumph');
           this.vfx.lightning(COMBAT_POS, at);
+          this.sound('lightning', at);
         }
         if (e.won) this.vfx.win(COMBAT_POS, at);
         else this.vfx.loss(COMBAT_POS, at);
+        this.sound(e.won ? 'win' : 'loss', at);
         lettered = at + 1.2;
         at += 0.45;
       } else if (e.type === 'dice') {
         this.rollDie(e.value);
+        this.sound('dice', at);
         at += this.reducedMotion ? 0 : DIE_ROLL; // the result shows once the die lands
         if (e.success) this.vfx.dash(COMBAT_POS, seat(e.player), at);
         else this.vfx.slash(COMBAT_POS, at);
+        this.sound(e.success ? 'dash' : 'slash', at);
         at += 0.25;
       } else if (e.type === 'ko') {
         this.vfx.ko(seat(e.player), at);
+        this.sound('ko', at);
         at += 0.3;
       } else if (e.type === 'chaos') {
         if (e.to > e.from) this.vfx.chaosUp(DISTRICT_POS[e.district], at);
         else if (e.to < e.from) this.vfx.chaosDown(DISTRICT_POS[e.district], at);
+        if (e.to !== e.from) this.sound(e.to > e.from ? 'chaosUp' : 'chaosDown', at);
         at += 0.15;
       } else if (e.type === 'rankChange' && e.to > e.from) {
         this.vfx.rankUp(front(e.player), e.to - e.from, Math.max(at, lettered));
+        this.sound('rankUp', Math.max(at, lettered));
       } else if (e.type === 'win') {
         this.vfx.victory(seat(e.player), Math.max(at, lettered));
+        this.sound(e.player === 0 ? 'victory' : 'defeat', Math.max(at, lettered));
       }
     }
   }
@@ -1319,6 +1354,7 @@ export class TableScene {
     for (const hc of this.heroCards) hc.flip = hc.to;
     this.update(0, camera);
     this.vfx.clear(); // after the cards land, so their hits are dropped too
+    this.sounds = [];
     this.shake = 0;
     this.hit.hold = 0;
   }
@@ -1421,6 +1457,12 @@ export class TableScene {
     this.updateBoss(dt);
     this.updateDrone(dt);
     this.vfx.update(dt, camera);
+    if (this.sounds.length && dt > 0) {
+      for (const x of this.sounds) x.t -= dt;
+      const due = this.sounds.filter((x) => x.t <= 0);
+      this.sounds = this.sounds.filter((x) => x.t > 0);
+      for (const x of due) this.onSound(x.name);
+    }
     // camera shake
     if (this.shake > 0 && !this.reducedMotion) {
       const amp = this.shake * this.shake * 0.25;

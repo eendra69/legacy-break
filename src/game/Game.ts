@@ -6,7 +6,7 @@ import { createRenderer, resizeRenderer } from '../core/Renderer';
 import { heuristicBot } from '../rules/bots';
 import { apply, createGame, legalActions, whoActs } from '../rules/engine';
 import type { Action, DistrictId, GameState } from '../rules/types';
-import { Sfx } from '../systems/Sfx';
+import { GameAudio } from '../audio/GameAudio';
 import { loadSettings, PACE } from '../systems/settings';
 import { Hud } from '../ui/Hud';
 import { Menu } from '../ui/Menu';
@@ -27,7 +27,7 @@ export class Game {
   private readonly table: TableScene;
   private readonly hud: Hud;
   private readonly menu: Menu;
-  private readonly sfx = new Sfx();
+  private readonly audio = new GameAudio();
   private readonly settings = loadSettings();
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointer = new THREE.Vector2();
@@ -48,9 +48,14 @@ export class Game {
   private heroes: HeroPick[] = [];
   private readonly calmQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
   private readonly applySettings = () => {
-    const { motion, volume } = this.settings;
+    const { motion, volume, music } = this.settings;
     this.setReducedMotion(motion === 'system' ? this.calmQuery.matches : motion === 'reduced');
-    this.sfx.setVolume(volume);
+    this.audio.setVolumes(volume, music);
+  };
+  /** Every button ticks; a hand card sounds like a card. */
+  private readonly onClick = (e: Event) => {
+    const b = (e.target as HTMLElement).closest?.('button');
+    if (b && !b.disabled) this.audio.play(b.classList.contains('hand-card') ? 'card' : 'tick');
   };
   private readonly onHidden = () => {
     if (document.hidden && this.state && this.state.phase !== 'gameOver') this.openMenu();
@@ -70,11 +75,16 @@ export class Game {
     });
     this.menu = new Menu(document.querySelector<HTMLElement>('#ui')!, this.settings, {
       onChange: this.applySettings,
-      onSample: () => this.sfx.sample(),
+      onSample: () => this.audio.play('sample'),
       onRestart: () => this.startMatch(this.state!.players.length),
       onQuit: () => this.quitToTitle(),
-      onClose: () => this.schedule(),
+      onClose: () => {
+        this.audio.setHushed(false);
+        this.schedule();
+      },
     });
+    this.table.onSound = (name) => this.audio.play(name);
+    document.addEventListener('click', this.onClick, true);
     document.addEventListener('visibilitychange', this.onHidden);
     canvas.addEventListener('pointermove', (e) => this.onPointer(e, false));
     canvas.addEventListener('click', (e) => this.onPointer(e, true));
@@ -103,7 +113,8 @@ export class Game {
     this.clearTimer();
     this.calmQuery.removeEventListener('change', this.applySettings);
     document.removeEventListener('visibilitychange', this.onHidden);
-    this.sfx.dispose();
+    document.removeEventListener('click', this.onClick, true);
+    this.audio.dispose();
     this.table.dispose();
     this.renderer.dispose();
     window.__THREE_GAME_DIAGNOSTICS__ = undefined;
@@ -131,6 +142,7 @@ export class Game {
     this.table.hideDie();
     this.table.vfx.clear();
     this.table.sync(this.state, null);
+    this.audio.play('deal');
     this.refresh();
     this.schedule();
   }
@@ -139,6 +151,7 @@ export class Game {
   private openMenu(): void {
     this.clearTimer();
     this.menu.open(this.state !== null);
+    this.audio.setHushed(true);
   }
 
   private get halted(): boolean {
@@ -158,13 +171,15 @@ export class Game {
 
   private dispatch(a: Action): void {
     if (!this.state) return;
+    const before = this.state.active;
     const r = apply(this.state, a);
     this.state = r.state;
     if (a.t === 'kick') this.table.hideDie();
     this.table.sync(this.state, a);
     this.table.onEvents(r.events);
     for (const e of r.events) if (e.type === 'reveal' && e.player === HUMAN) this.hud.showReveal(r.state, e.target, e.uid);
-    this.sfx.onEvents(r.events, a);
+    this.audio.onAction(a, a.p === HUMAN);
+    if (before !== HUMAN && r.state.active === HUMAN && r.state.phase !== 'gameOver') this.audio.play('yourTurn');
     const finale = r.events.some((e) => e.type === 'win') && !this.table.reducedMotion;
     this.refresh(finale ? FINALE_MS / PACE[this.settings.speed].motion : 0);
     this.schedule();
@@ -421,6 +436,7 @@ export class Game {
   private publishDiagnostics(): void {
     const info = this.renderer.info;
     const s = this.state;
+    this.audio.setMood(!s?.combat ? 'table' : s.combat.villains.some((v) => v.uid === s.bossUid) ? 'showdown' : 'combat');
     window.__THREE_GAME_DIAGNOSTICS__ = {
       frame: this.frame,
       phase: s?.phase ?? 'title',
@@ -434,6 +450,7 @@ export class Game {
       models: this.table.modelsLoaded,
       cardArt: cardArtLoaded(),
       heroArt: heroArtLoaded(),
+      audio: { ...this.audio.status, played: { ...this.audio.played } },
       renderer: {
         calls: info.render.calls,
         triangles: info.render.triangles,

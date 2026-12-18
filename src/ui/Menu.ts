@@ -2,12 +2,14 @@ import { saveSettings, type Settings } from '../systems/settings';
 
 export interface MenuCallbacks {
   onChange(s: Settings): void;
-  /** The volume slider was let go: play a short sample. */
+  /** The effects slider was let go: play a short sample. */
   onSample(): void;
   onRestart(): void;
   onQuit(): void;
   onClose(): void;
 }
+
+const SLIDERS = { volume: 'Sound effects', music: 'Music' } as const;
 
 const CHOICES = {
   speed: { label: 'Game speed', options: [['slow', 'Slow'], ['normal', 'Normal'], ['fast', 'Fast']] },
@@ -40,15 +42,18 @@ export class Menu {
   open(inMatch: boolean): void {
     if (this.dialog.open) return;
     this.armed = null;
-    const { volume } = this.settings;
     this.dialog.innerHTML = `
       <div class="modal-card">
         <p class="kicker">${inMatch ? 'The match is paused' : 'Legacy Break'}</p>
         <h2 id="menu-title">${inMatch ? 'Paused' : 'Settings'}</h2>
-        <div class="setting">
-          <label for="set-volume">Volume</label>
-          <div class="volume"><input id="set-volume" type="range" min="0" max="100" step="5" value="${volume}"><output for="set-volume"></output></div>
-        </div>
+        ${(['volume', 'music'] as const)
+          .map(
+            (k) => `<div class="setting">
+          <label for="set-${k}">${SLIDERS[k]}</label>
+          <div class="volume"><input id="set-${k}" data-level="${k}" type="range" min="0" max="100" step="5" value="${this.settings[k]}"><output for="set-${k}"></output></div>
+        </div>`,
+          )
+          .join('')}
         ${(['speed', 'motion'] as const)
           .map(
             (k) => `<div class="setting"><span id="set-${k}">${CHOICES[k].label}</span>
@@ -77,16 +82,18 @@ export class Menu {
   }
 
   private wire(): void {
-    const slider = this.dialog.querySelector('input')!;
-    const out = this.dialog.querySelector('output')!;
-    const showVolume = () => (out.textContent = this.settings.volume ? `${this.settings.volume}%` : 'Off');
-    showVolume();
-    slider.addEventListener('input', () => {
-      this.settings.volume = Number(slider.value);
-      showVolume();
-      this.changed();
-    });
-    slider.addEventListener('change', () => this.cb.onSample());
+    for (const slider of this.dialog.querySelectorAll<HTMLInputElement>('[data-level]')) {
+      const key = slider.dataset.level as 'volume' | 'music';
+      const out = slider.nextElementSibling!;
+      const show = () => (out.textContent = this.settings[key] ? `${this.settings[key]}%` : 'Off');
+      show();
+      slider.addEventListener('input', () => {
+        this.settings[key] = Number(slider.value);
+        show();
+        this.changed();
+      });
+      if (key === 'volume') slider.addEventListener('change', () => this.cb.onSample());
+    }
 
     const radios = this.dialog.querySelectorAll<HTMLButtonElement>('[data-set]');
     const mark = () =>

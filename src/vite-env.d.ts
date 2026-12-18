@@ -14,6 +14,7 @@ interface ThreeGameDiagnostics {
   models: string[];
   cardArt: string[];
   heroArt: string[];
+  audio: { context: string; mood: string; cues: boolean; loops: number; playing: number; played: Record<string, number> };
   renderer: {
     calls: number;
     triangles: number;

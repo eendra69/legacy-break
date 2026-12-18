@@ -318,13 +318,15 @@ test('pause menu freezes the match, saves settings, and can restart or quit', as
   await page.locator('[data-set=speed][data-value=fast]').click();
   await page.locator('[data-set=motion][data-value=reduced]').click();
   await page.locator('#set-volume').fill('0');
-  await expect(page.locator('#menu output')).toHaveText('Off');
+  await page.locator('#set-music').fill('25');
+  await expect(page.locator('#menu output')).toHaveText(['Off', '25%']);
   await expect(page.locator('body')).toHaveClass(/calm/);
   await page.reload();
   await expect(page.locator('body')).toHaveClass(/calm/);
   await page.locator('#settings-btn').click();
   await expect(page.locator('[data-value=fast]')).toHaveAttribute('aria-checked', 'true');
   await expect(page.locator('#set-volume')).toHaveValue('0');
+  await expect(page.locator('#set-music')).toHaveValue('25');
   await page.keyboard.press('Escape');
   await expect(page.locator('#menu')).toBeHidden();
 
@@ -406,5 +408,24 @@ test('with 4 players no seat is hidden behind the HUD, on any screen shape', asy
       expect(covered, `${width}x${height} ${state}`).toEqual([]);
     }
   }
+  expect(errors).toEqual([]);
+});
+
+test('music follows the fight and effects play with their moments', async ({ page }) => {
+  const errors = watchErrors(page);
+  await page.goto('/?seed=5');
+  const audio = async () => (await diag(page))?.audio;
+  await expect.poll(async () => (await audio())?.loops, { timeout: 20_000 }).toBe(3);
+  expect((await audio()).context).toBe('locked'); // silent until the player presses something
+  await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setBotDelay(1e6));
+  await page.locator('#start-btn').click();
+  await expect.poll(audio).toMatchObject({ context: 'running', mood: 'table', cues: true, playing: 3, played: { tick: 1, deal: 1 } });
+  await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('main'));
+  await page.locator('#actions button', { hasText: 'Downtown' }).click();
+  await expect.poll(async () => (await audio()).played.alarm).toBe(1);
+  await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('combat'));
+  await expect.poll(async () => (await audio()).mood).toBe('combat');
+  await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('showdown'));
+  await expect.poll(async () => (await audio()).mood).toBe('showdown');
   expect(errors).toEqual([]);
 });
