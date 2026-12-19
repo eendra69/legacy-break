@@ -1,6 +1,6 @@
 import { CARD_BY_ID } from '../rules/cards';
 import type { CardDef, CardKind, Deck } from '../rules/types';
-import { HEROES, HERO_BY_ID, heroKey, heroUrl, type HeroLook, type HeroPick } from './heroes';
+import { HEROES, HERO_BY_ID, heroKey, type HeroLook, type HeroPick } from './heroes';
 
 // Procedural comic-style card faces, drawn once per card definition and shared
 // by the 3D table (CanvasTexture) and the DOM hand (data URL).
@@ -440,36 +440,75 @@ const ART_FOCUS: Record<string, number> = {
 };
 const artImages = new Map<string, HTMLImageElement>();
 
-/** Load every card illustration before cards are painted; a missing one keeps the emblem. */
-export async function loadCardArt(onProgress: (part: number) => void = () => undefined): Promise<void> {
-  const jobs: Promise<void>[] = [];
+/** A picture by name: a card id, `hero:<key>` or `back:<deck>`. */
+type ArtKey = string;
+const artJobs = new Map<ArtKey, Promise<void>>();
+let onLateArt: (defId: string) => void = () => undefined;
+
+/** Called when a card that was already painted with its emblem gets its picture. */
+export function setLateArtHandler(fn: (defId: string) => void): void {
+  onLateArt = fn;
+}
+
+function fetchArt(key: ArtKey, priority: 'high' | 'low'): Promise<void> {
+  let job = artJobs.get(key);
+  if (job) return job;
+  const [kind, name] = key.includes(':') ? (key.split(':') as ['hero' | 'back', string]) : (['card', key] as const);
+  if (kind === 'card' && !(name in ART_FOCUS)) return Promise.resolve(); // drawn by code
+  const folder = { card: 'cards', hero: 'heroes', back: 'backs' }[kind];
+  const img = new Image();
+  img.fetchPriority = priority;
+  img.src = `${import.meta.env.BASE_URL}${folder}/${name}.webp`;
+  job = img.decode().then(
+    () => {
+      if (kind === 'hero') heroImages.set(name, img);
+      else if (kind === 'back') backImages.set(name as Deck, img);
+      else {
+        artImages.set(name, img);
+        const painted = [...faceCache.keys()].filter((k) => k.startsWith(`${name}:`));
+        painted.forEach((k) => faceCache.delete(k));
+        urlCache.delete(name);
+        if (painted.length) onLateArt(name);
+      }
+    },
+    () => console.warn('Picture missing, a drawn one stands in:', img.src),
+  );
+  artJobs.set(key, job);
+  return job;
+}
+
+/** The last request that could not wait: background fetches stand aside for it. */
+let urgent: Promise<void> = Promise.resolve();
+
+/** Fetch these pictures ahead of the rest. A missing one settles at once. */
+export async function wantArt(keys: ArtKey[], onProgress: (part: number) => void = () => undefined): Promise<void> {
   let done = 0;
-  const load = (url: string, keep: (img: HTMLImageElement) => void, missing: string) => {
-    const img = new Image();
-    img.src = url;
-    jobs.push(
-      img
-        .decode()
-        .then(() => keep(img), () => console.warn(missing, url))
-        .then(() => onProgress(++done / jobs.length)),
-    );
-  };
-  const base = import.meta.env.BASE_URL;
-  for (const id of Object.keys(ART_FOCUS)) {
-    if (id in CARD_BY_ID) load(`${base}cards/${id}.webp`, (img) => artImages.set(id, img), 'Card art missing, emblem stands in');
-  }
-  for (const { id } of HEROES) {
-    for (const look of ['m', 'f'] as HeroLook[]) {
-      load(heroUrl({ id, look }), (img) => heroImages.set(heroKey({ id, look }), img), 'Hero portrait missing');
-    }
-  }
-  for (const deck of ['alarm', 'arsenal'] as Deck[]) {
-    load(`${base}backs/${deck}.webp`, (img) => backImages.set(deck, img), 'Card back missing, drawn one stands in');
-  }
-  await Promise.all(jobs);
-  faceCache.clear();
-  urlCache.clear();
-  backCache.clear();
+  const job = Promise.all(keys.map((k) => fetchArt(k, 'high').then(() => onProgress(++done / keys.length)))).then(() => undefined);
+  urgent = job;
+  await job;
+}
+
+/** True when every one of these pictures is ready to paint. */
+export function hasArt(keys: ArtKey[]): boolean {
+  return keys.every((k) => !(k in ART_FOCUS) || artImages.has(k)) && keys.every((k) => !k.startsWith('hero:') || heroImages.has(k.slice(5)));
+}
+
+let allArt: Promise<void> | null = null;
+
+/** Every other picture, a few at a time, while the title screen is read. */
+export function loadRemainingArt(): Promise<void> {
+  allArt ??= (async () => {
+    const heroes = HEROES.flatMap(({ id }) => (['m', 'f'] as HeroLook[]).map((look) => `hero:${heroKey({ id, look })}`));
+    const queue = [...heroes, ...Object.keys(ART_FOCUS).filter((id) => id in CARD_BY_ID)];
+    const lane = async () => {
+      for (let k = queue.shift(); k !== undefined; k = queue.shift()) {
+        await fetchArt(k, 'low');
+        await urgent;
+      }
+    };
+    await Promise.all(Array.from({ length: 4 }, lane));
+  })();
+  return allArt;
 }
 
 const backImages = new Map<Deck, HTMLImageElement>();

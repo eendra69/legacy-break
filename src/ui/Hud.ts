@@ -829,6 +829,18 @@ export class Hud {
     }
   }
 
+  /** A card's picture arrived after the card was painted. */
+  repaintCard(defId: string): void {
+    const s = this.view.state;
+    if (!s) return;
+    for (const el of document.querySelectorAll<HTMLElement>('.hand-card, .loot-card')) {
+      if (s.cards[Number(el.dataset.uid)] !== defId) continue;
+      const img = el.querySelector('img');
+      if (img) img.src = cardFaceUrl(defId);
+      else el.querySelector('.flip canvas:not(.back)')?.replaceWith(cardPicture(cardFace(defId)));
+    }
+  }
+
   /** A hand card: fixed hit area outside, tilted and lifted card inside, flipped in from its back. */
   private handCard(s: GameState, uid: number, order: number): HTMLButtonElement {
     const d = def(s, uid);

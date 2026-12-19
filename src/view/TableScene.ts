@@ -649,6 +649,14 @@ export class TableScene {
     return m;
   }
 
+  /** A card's picture arrived after the card was painted. */
+  repaintFace(defId: string): void {
+    const map = this.faceMats.get(defId)?.map;
+    if (!map) return;
+    map.image = cardFace(defId);
+    map.needsUpdate = true;
+  }
+
   private backMat(deck: Deck): THREE.MeshStandardMaterial {
     let m = this.backMats.get(deck);
     if (!m) {

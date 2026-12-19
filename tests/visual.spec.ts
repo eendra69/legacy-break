@@ -722,3 +722,48 @@ test.describe('deals', () => {
     expect((await players(page)).players[1].rank).toBe(3);
   });
 });
+
+test('the title does not wait for card pictures, the deal waits for its own, and late ones are painted in', async ({ page }) => {
+  const asked: string[] = [];
+  let open = () => {};
+  const gate = new Promise<void>((r) => (open = r));
+  let openRest = () => {};
+  const rest = new Promise<void>((r) => (openRest = r));
+  let hand: string[] = [];
+  await page.route('**/cards/*.webp', async (route) => {
+    const id = route.request().url().match(/cards\/(\w+)\.webp/)![1];
+    asked.push(id);
+    await gate;
+    if (!hand.includes(id)) await rest;
+    await route.continue().catch(() => undefined);
+  });
+  await page.goto('/?seed=5', { waitUntil: 'commit' }); // the held pictures also hold the load event
+  await expect(page.locator('#start-btn')).toBeVisible();
+  await page.locator('#start-btn').click();
+  await expect(page.locator('#boot')).toBeVisible(); // the deal waits behind the loading screen
+  await expect(page.locator('.hand-card')).toHaveCount(0);
+  // only the pictures asked for so far, the dealt hand among them, are let through
+  await expect.poll(() => asked.length).toBeGreaterThanOrEqual(9);
+  hand = [...asked];
+  open();
+  await expect(page.locator('#boot')).toHaveCount(0, { timeout: 15000 });
+  await expect(page.locator('.hand-card')).toHaveCount(9);
+  const art = () => page.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__!.cardArt!.length);
+  const before = await art();
+  // a card painted before its picture came is painted again
+  const changed = await page.evaluate(() => {
+    const { game } = (window as any).__LB__; // eslint-disable-line
+    const s = game.state;
+    const have = new Set(window.__THREE_GAME_DIAGNOSTICS__!.cardArt);
+    const uid = [...s.decks.arsenal].reverse().find((u: number) => s.cards[u].startsWith('i_') && !have.has(s.cards[u]));
+    s.players[0].hand = [uid];
+    game.refresh();
+    const c = document.querySelector<HTMLCanvasElement>('.hand-card .flip canvas')!;
+    (window as any).__before = c.toDataURL(); // eslint-disable-line
+    return s.cards[uid];
+  });
+  expect(changed).toMatch(/^i_/);
+  openRest();
+  await expect.poll(art, { timeout: 20000 }).toBeGreaterThan(before + 60);
+  expect(await page.evaluate(() => document.querySelector<HTMLCanvasElement>('.hand-card .flip canvas')!.toDataURL() !== (window as any).__before)).toBe(true); // eslint-disable-line
+});

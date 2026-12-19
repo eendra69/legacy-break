@@ -7,49 +7,13 @@
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 3 58 12v20c0 15-11 24-26 29C17 56 6 47 6 32V12z' fill='%231d4fb8' stroke='%23101828' stroke-width='4'/%3E%3Cpath d='m32 14 5 12 13 1-10 8 3 13-11-7-11 7 3-13-10-8 13-1z' fill='%23ffc629' stroke='%23101828' stroke-width='2.5'/%3E%3C/svg%3E" />
     <meta name="description" content="A superhero card brawler for one player against two or three rivals. Race to Hero Rank 10 and win the Final Showdown." />
     <title>Legacy Break — Noblemure City</title>
-      <!-- card illustrations: fetched with the page so cards paint without a delay -->
-    <link rel="preload" as="image" type="image/webp" href="cards/v_preman.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/v_penyelundup.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/v_penembak.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/v_drone.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/v_static.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/v_ironclad.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/v_null.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/v_mesin.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/v_kaiju.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/v_lastri.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/a_talia.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/a_torque.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/a_ghost.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/a_relay.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/a_undertow.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/a_patch.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/a_keystone.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/a_rivet.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/a_echo9.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/a_hale.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/a_vox.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/a_rook.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/a_kade.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/i_topeng.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/i_helm.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/i_kevlar.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/i_exo.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/i_boots.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/i_gauntlet.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/i_drone.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/i_ion.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/o_flash.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/o_stim.webp" />
-    <link rel="preload" as="image" type="image/webp" href="cards/o_asap.webp" />
+    <!-- all the title screen waits for; card pictures follow while it is read -->
+    <link rel="preload" as="image" type="image/webp" href="backs/alarm.webp" />
+    <link rel="preload" as="image" type="image/webp" href="backs/arsenal.webp" />
     <link rel="preload" as="image" type="image/webp" href="heroes/hero_legacy_m.webp" />
-    <link rel="preload" as="image" type="image/webp" href="heroes/hero_legacy_f.webp" />
     <link rel="preload" as="image" type="image/webp" href="heroes/hero_sidekick_m.webp" />
-    <link rel="preload" as="image" type="image/webp" href="heroes/hero_sidekick_f.webp" />
     <link rel="preload" as="image" type="image/webp" href="heroes/hero_awakened_m.webp" />
-    <link rel="preload" as="image" type="image/webp" href="heroes/hero_awakened_f.webp" />
     <link rel="preload" as="image" type="image/webp" href="heroes/hero_kph_m.webp" />
-    <link rel="preload" as="image" type="image/webp" href="heroes/hero_kph_f.webp" />
     <!-- inline, so it shows before the stylesheet and the script arrive -->
     <style>
       #boot { position: fixed; inset: 0; z-index: 100; display: grid; place-content: center; justify-items: center; gap: 14px; padding: 24px;

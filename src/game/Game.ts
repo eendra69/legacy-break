@@ -1,6 +1,7 @@
 import { QA } from '../utils/qa';
-import { cardArtLoaded, cardFace, closeUp, heroArtLoaded, heroFace, kindLabel } from '../view/cardArt';
-import { assignHeroes, HERO_BY_ID, type HeroPick } from '../view/heroes';
+import { boot } from '../ui/bootScreen';
+import { cardArtLoaded, cardFace, closeUp, hasArt, heroArtLoaded, heroFace, kindLabel, loadRemainingArt, setLateArtHandler, wantArt } from '../view/cardArt';
+import { assignHeroes, HERO_BY_ID, heroKey, type HeroPick } from '../view/heroes';
 import * as THREE from 'three';
 import { Loop } from '../core/Loop';
 import { createRenderer, resizeRenderer, studioEnvironment } from '../core/Renderer';
@@ -51,6 +52,10 @@ export class Game {
   private seed = Number(params.get('seed') ?? Math.floor(Math.random() * 1e9));
   private botDelay = params.has('fast') ? 30 : 700;
   private paused = false;
+  /** Counts deals, so only the last start pressed begins. */
+  private dealing = 0;
+  /** Set while a deal waits for its pictures: 'pause' if the player asked for the menu meanwhile. */
+  private waiting: 'deal' | 'pause' | null = null;
   private frame = 0;
   private framed = '';
   private heroPick: HeroPick = { id: 'legacy', look: 'm' };
@@ -126,6 +131,10 @@ export class Game {
     resizeRenderer(this.renderer, this.camera, 2);
     this.frameCamera();
     this.table.vfx.warm(this.renderer, this.scene, this.camera);
+    setLateArtHandler((id) => {
+      this.table.repaintFace(id);
+      this.hud.repaintCard(id);
+    });
     void this.table.ready.then(() => this.table.precompile(this.renderer, this.camera));
     if (QA) this.installTestHooks();
     this.publishDiagnostics();
@@ -169,21 +178,42 @@ export class Game {
 
   startMatch(players: number): void {
     this.endTutorial();
-    this.begin(this.newState(players));
+    void this.deal(this.newState(players));
     this.seed = (this.seed * 1103515245 + 12345) >>> 0; // next match differs
   }
 
   private startTutorial(): void {
     this.endTutorial();
-    this.tutorial = new Tutorial();
+    const lesson = new Tutorial();
     this.heroes = assignHeroes(3, this.heroPick, this.seed);
     this.table.setHeroes(this.heroes);
-    this.begin(tutorialGame());
+    void this.deal(tutorialGame(), lesson);
   }
 
   private endTutorial(): void {
     this.tutorial = null;
     this.coach.hide();
+  }
+
+  /** Start once the cards on view at the deal have their pictures; later ones are repainted as they come. */
+  private async deal(state: GameState, lesson: Tutorial | null = null): Promise<void> {
+    const deal = ++this.dealing;
+    const shown = state.players.flatMap((p) => [...(p.id === HUMAN ? p.hand : []), ...p.items.map((i) => i.uid)]);
+    const art = [...this.heroes.map((h) => `hero:${heroKey(h)}`), ...new Set(shown.map((u) => state.cards[u]))];
+    if (!hasArt(art)) {
+      this.clearTimer();
+      this.waiting = 'deal';
+      const late = window.setTimeout(() => boot.show(), 120); // no flash when it is nearly there
+      await Promise.race([wantArt(art, (part) => boot.progress(part)), new Promise((r) => setTimeout(r, 20000))]);
+      window.clearTimeout(late);
+      boot.hide();
+      if (deal !== this.dealing) return; // another start was pressed meanwhile
+    }
+    const pause = this.waiting && (this.waiting === 'pause' || document.hidden);
+    this.waiting = null;
+    this.tutorial = lesson;
+    this.begin(state);
+    if (pause) this.openMenu();
   }
 
   private begin(state: GameState): void {
@@ -200,6 +230,10 @@ export class Game {
 
   /** Pause the match (or just show settings on the title). Closing the menu resumes. */
   private openMenu(): void {
+    if (this.waiting) {
+      this.waiting = 'pause';
+      return;
+    }
     this.clearTimer();
     this.menu.open(this.state !== null);
     this.audio.setHushed(true);
@@ -417,7 +451,7 @@ export class Game {
         this.seed = value >>> 0;
       },
       setState: async (name: string) => {
-        await this.table.ready;
+        await Promise.all([this.table.ready, loadRemainingArt()]);
         this.clearTimer();
         if (name === 'title') {
           this.state = null;

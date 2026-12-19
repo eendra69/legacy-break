@@ -4,7 +4,9 @@ import '@fontsource/comic-neue/700.css';
 import '@fontsource/comic-neue/700-italic.css';
 import './styles.css';
 import './premium.css';
-import { loadCardArt } from './view/cardArt';
+import { loadRemainingArt, wantArt } from './view/cardArt';
+import { HEROES, heroKey } from './view/heroes';
+import { boot as screen } from './ui/bootScreen';
 import { Game } from './game/Game';
 import { QA } from './utils/qa';
 
@@ -17,23 +19,21 @@ if (!canvas) {
 // Cards and table labels are painted to canvases once and cached, so the comic
 // lettering must be loaded before the first card is drawn.
 async function boot(el: HTMLCanvasElement): Promise<Game> {
-  // Fonts and card illustrations both feed the cached card canvases, so the game waits for them
-  // behind the loading screen. A missing picture settles at once; the limit is for a stalled one.
-  const bar = document.querySelector<HTMLElement>('#boot-bar i');
+  // The title needs the lettering, the two decks on the table and the four candidates. Card pictures follow while it is
+  // read. A missing picture settles at once; the limit is for a stalled one.
   await Promise.race([
     Promise.all([
       document.fonts.load('400 48px "Bangers"'),
       document.fonts.load('700 20px "Comic Neue"'),
       document.fonts.load('italic 700 20px "Comic Neue"'),
-      loadCardArt((part) => {
-        if (bar) bar.style.transform = `scaleX(${part})`;
-      }),
+      wantArt(['back:alarm', 'back:arsenal', ...HEROES.map((h) => `hero:${heroKey({ id: h.id, look: 'm' })}`)], (part) => screen.progress(part)),
     ]),
-    new Promise((resolve) => setTimeout(resolve, 60000)),
+    new Promise((resolve) => setTimeout(resolve, 20000)),
   ]);
   const game = new Game(el);
   game.start();
-  document.querySelector('#boot')?.remove();
+  screen.hide();
+  void loadRemainingArt();
   return game;
 }
 
@@ -50,7 +50,7 @@ booting.catch((error: unknown) => {
     : 'The game could not start. Please reload the page.';
 });
 
-// Test hooks exist from the first script tick: until the game has booted (fonts and card art),
+// Test hooks exist from the first script tick: until the game has booted (fonts and title pictures),
 // each call waits for it and then forwards to the hooks the Game installs.
 if (QA && !window.__THREE_GAME_TEST_HOOKS__) {
   const real = () => booting.then(() => window.__THREE_GAME_TEST_HOOKS__!);
