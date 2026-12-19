@@ -4,7 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#2f8ff0" />
-    <link rel="icon" href="data:," />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 3 58 12v20c0 15-11 24-26 29C17 56 6 47 6 32V12z' fill='%231d4fb8' stroke='%23101828' stroke-width='4'/%3E%3Cpath d='m32 14 5 12 13 1-10 8 3 13-11-7-11 7 3-13-10-8 13-1z' fill='%23ffc629' stroke='%23101828' stroke-width='2.5'/%3E%3C/svg%3E" />
+    <meta name="description" content="A superhero card brawler for one player against two or three rivals. Race to Hero Rank 10 and win the Final Showdown." />
     <title>Legacy Break — Noblemure City</title>
       <!-- card illustrations: fetched with the page so cards paint without a delay -->
     <link rel="preload" as="image" type="image/webp" href="cards/v_preman.webp" />
@@ -49,8 +50,24 @@
     <link rel="preload" as="image" type="image/webp" href="heroes/hero_awakened_f.webp" />
     <link rel="preload" as="image" type="image/webp" href="heroes/hero_kph_m.webp" />
     <link rel="preload" as="image" type="image/webp" href="heroes/hero_kph_f.webp" />
+    <!-- inline, so it shows before the stylesheet and the script arrive -->
+    <style>
+      #boot { position: fixed; inset: 0; z-index: 100; display: grid; place-content: center; justify-items: center; gap: 14px; padding: 24px;
+        background: radial-gradient(circle at 50% 40%, #2f7fe6, #0b2a66); color: #fff; font: 700 17px/1.45 "Comic Neue", "Segoe UI", sans-serif; text-align: center; }
+      #boot b { font: 400 clamp(44px, 12vw, 84px)/0.95 "Bangers", Impact, sans-serif; color: #ffc629; text-shadow: 3px 4px 0 #101828; }
+      #boot p { margin: 0; max-width: 34ch; }
+      #boot-bar { width: min(300px, 70vw); height: 16px; border: 3px solid #101828; border-radius: 9px; background: #0a1f4a; overflow: hidden; }
+      #boot-bar i { display: block; height: 100%; width: 100%; background: #ffc629; transform: scaleX(0); transform-origin: left; transition: transform 0.2s; }
+      #boot.failed #boot-bar { display: none; }
+    </style>
   </head>
   <body>
+    <div id="boot" role="status">
+      <b>Legacy Break</b>
+      <div id="boot-bar"><i></i></div>
+      <p id="boot-text">Printing the cards…</p>
+      <noscript><p>This game needs JavaScript. Please turn it on and reload.</p></noscript>
+    </div>
     <main id="app">
       <canvas id="game-canvas" aria-label="Legacy Break game table"></canvas>
       <div id="ui">
@@ -63,10 +80,10 @@
         </aside>
         <div id="bottom">
           <div id="banner" role="status" aria-live="polite"></div>
-          <div id="actions" aria-label="Actions"></div>
-          <div id="hand" aria-label="Cards in your hand"></div>
+          <div id="actions" role="group" aria-label="Actions"></div>
+          <div id="hand" role="group" aria-label="Cards in your hand"></div>
         </div>
-        <div id="card-menu" role="dialog" hidden></div>
+        <div id="card-menu" role="dialog" aria-label="Card options" hidden></div>
         <div id="modal" class="modal" hidden></div>
       </div>
     </main>

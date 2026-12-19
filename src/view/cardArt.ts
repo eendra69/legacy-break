@@ -441,43 +441,32 @@ const ART_FOCUS: Record<string, number> = {
 const artImages = new Map<string, HTMLImageElement>();
 
 /** Load every card illustration before cards are painted; a missing one keeps the emblem. */
-export async function loadCardArt(): Promise<void> {
-  await Promise.all(
-    Object.keys(ART_FOCUS).filter((id) => id in CARD_BY_ID).map(async (id) => {
-      const img = new Image();
-      img.src = `${import.meta.env.BASE_URL}cards/${id}.webp`;
-      try {
-        await img.decode();
-        artImages.set(id, img);
-      } catch {
-        console.warn('Card art missing, emblem stands in', id);
-      }
-    }),
-  );
-  await Promise.all(
-    HEROES.flatMap((h) => (['m', 'f'] as HeroLook[]).map((look) => ({ id: h.id, look }))).map(async (pick) => {
-      const img = new Image();
-      img.src = heroUrl(pick);
-      try {
-        await img.decode();
-        heroImages.set(heroKey(pick), img);
-      } catch {
-        console.warn('Hero portrait missing', heroKey(pick));
-      }
-    }),
-  );
-  await Promise.all(
-    (['alarm', 'arsenal'] as Deck[]).map(async (deck) => {
-      const img = new Image();
-      img.src = `${import.meta.env.BASE_URL}backs/${deck}.webp`;
-      try {
-        await img.decode();
-        backImages.set(deck, img);
-      } catch {
-        console.warn('Card back missing, drawn one stands in', deck);
-      }
-    }),
-  );
+export async function loadCardArt(onProgress: (part: number) => void = () => undefined): Promise<void> {
+  const jobs: Promise<void>[] = [];
+  let done = 0;
+  const load = (url: string, keep: (img: HTMLImageElement) => void, missing: string) => {
+    const img = new Image();
+    img.src = url;
+    jobs.push(
+      img
+        .decode()
+        .then(() => keep(img), () => console.warn(missing, url))
+        .then(() => onProgress(++done / jobs.length)),
+    );
+  };
+  const base = import.meta.env.BASE_URL;
+  for (const id of Object.keys(ART_FOCUS)) {
+    if (id in CARD_BY_ID) load(`${base}cards/${id}.webp`, (img) => artImages.set(id, img), 'Card art missing, emblem stands in');
+  }
+  for (const { id } of HEROES) {
+    for (const look of ['m', 'f'] as HeroLook[]) {
+      load(heroUrl({ id, look }), (img) => heroImages.set(heroKey({ id, look }), img), 'Hero portrait missing');
+    }
+  }
+  for (const deck of ['alarm', 'arsenal'] as Deck[]) {
+    load(`${base}backs/${deck}.webp`, (img) => backImages.set(deck, img), 'Card back missing, drawn one stands in');
+  }
+  await Promise.all(jobs);
   faceCache.clear();
   urlCache.clear();
   backCache.clear();

@@ -2,7 +2,7 @@
   --glass: rgba(255, 255, 255, 0.94);
   --glass-2: #ffffff;
   --line: #101828;
-  --alarm: #e8283c;
+  --alarm: #d81f33;
   --arsenal: #1d6fe0;
   --gold: #ffc21a;
   --ink: #101828;
@@ -267,7 +267,7 @@ button {
 
 .b.spot {
   background: #ff7a1a;
-  color: #fff;
+  color: #101828;
 }
 
 .b.fin {

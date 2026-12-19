@@ -525,3 +525,37 @@ test('music follows the fight and effects play with their moments', async ({ pag
   await expect.poll(async () => (await audio()).mood).toBe('showdown');
   expect(errors).toEqual([]);
 });
+
+test('the loading screen gives way to the title, and a browser without WebGL gets an explanation', async ({ page }) => {
+  await page.goto('/?seed=5');
+  await expect(page.locator('#start-btn')).toBeVisible();
+  await expect(page.locator('#boot')).toHaveCount(0);
+  await page.addInitScript(() => {
+    const real = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...rest: unknown[]) {
+      return /webgl/.test(type) ? null : (real as (...a: unknown[]) => unknown).call(this, type, ...rest);
+    } as typeof real;
+  });
+  await page.reload();
+  await expect(page.locator('#boot-text')).toContainText('needs WebGL');
+});
+
+test('small screens cut off no name, total or instruction', async ({ page }) => {
+  await page.goto('/?seed=5');
+  await page.waitForFunction(() => !!window.__THREE_GAME_TEST_HOOKS__);
+  for (const [width, height] of [[320, 568], [360, 640], [667, 375]]) {
+    await page.setViewportSize({ width, height });
+    for (const state of ['main', 'combat', 'showdown']) {
+      await page.evaluate((s) => window.__THREE_GAME_TEST_HOOKS__!.setState(s), state);
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            [...document.querySelectorAll<HTMLElement>('.chip .name, #banner, #combat strong, #combat small')]
+              .filter((e) => e.offsetParent && e.scrollWidth > e.clientWidth + 2 && getComputedStyle(e).overflowX !== 'visible')
+              .map((e) => `${e.className || e.id}: ${e.textContent}`),
+          ),
+        )
+        .toEqual([]);
+    }
+  }
+});

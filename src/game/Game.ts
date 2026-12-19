@@ -1,3 +1,4 @@
+import { QA } from '../utils/qa';
 import { cardArtLoaded, cardFace, closeUp, heroArtLoaded, heroFace, kindLabel } from '../view/cardArt';
 import { assignHeroes, HERO_BY_ID, type HeroPick } from '../view/heroes';
 import * as THREE from 'three';
@@ -107,7 +108,7 @@ export class Game {
     this.frameCamera();
     this.table.vfx.warm(this.renderer, this.scene, this.camera);
     void this.table.ready.then(() => this.table.precompile(this.renderer, this.camera));
-    this.installTestHooks();
+    if (QA) this.installTestHooks();
     this.publishDiagnostics();
     if (import.meta.env.DEV) (window as unknown as { __LB__: unknown }).__LB__ = { game: this, table: this.table, THREE };
   }

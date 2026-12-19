@@ -61,7 +61,7 @@ function prologueHtml(): string {
   return `<section class="prologue" aria-label="Prologue">
     <div class="prologue-head"><p class="prologue-tag">Prologue</p>
       <button type="button" id="prologue-pause" aria-label="Pause the story" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="pause" d="M6 4h4v16H6zm8 0h4v16h-4z"/><path class="play" d="M7 4l13 8-13 8z"/></svg></button></div>
-    <div class="prologue-view" tabindex="0"><div class="prologue-text">${PROLOGUE.map((p) => `<h3>${p.place}</h3><p>${p.text}</p>`).join('')}</div></div>
+    <div class="prologue-view" tabindex="0"><div class="prologue-text">${PROLOGUE.map((p) => `<h3 aria-level="2">${p.place}</h3><p>${p.text}</p>`).join('')}</div></div>
   </section>`;
 }
 
@@ -490,7 +490,7 @@ export class Hud {
         return `<div class="chip ${p.id === this.view.human ? 'me' : ''} ${p.id === s.active ? 'active' : ''} ${p.id === this.view.waitingOn ? 'thinking' : ''} ${p.id === this.openChip ? 'open' : ''}" data-player="${p.id}">
           ${hero ? `<img class="avatar ${p.side}" alt="" title="${esc(HERO_BY_ID[hero.id].title)}" src="${heroUrl(hero)}" />` : ''}
           <div class="chip-top"><b class="name">${esc(p.name)}</b><span class="rank">R<em>${p.rank}</em></span></div>
-          <div class="meter" aria-label="Hero Rank ${p.rank} of 10">${meter}</div>
+          <div class="meter" role="img" aria-label="Hero Rank ${p.rank} of 10">${meter}</div>
           <div class="chip-line"><span class="hand-count" title="Cards in hand">${p.hand.length}</span><div class="badges">${badges.join('')}</div></div>
           <div class="chip-more">
             ${p.origin ? `<div class="chip-ability" title="${esc(ORIGINS[p.origin].text)}">★ ${esc(ORIGINS[p.origin].ability)}</div>` : ''}

@@ -424,7 +424,7 @@
   display: inline-block;
   padding: 3px 12px;
   color: #ffffff;
-  background: #e8283c;
+  background: #d81f33;
   border: 2px solid var(--ink-line);
   border-radius: 8px;
 }
@@ -705,7 +705,7 @@
 }
 
 #combat.losing .vs span {
-  background: #e8283c;
+  background: #d81f33;
 }
 
 /* the result window is the only thing on stage */
@@ -1021,4 +1021,61 @@
 :is([data-layout="wide"], [data-layout="short"]) #combat .villain .beat {
   right: 0;
   left: auto;
+}
+
+/* narrow phones (320-374 px): names and totals matter more than the small portraits */
+@media (max-width: 374px) {
+  [data-layout="portrait"] .chip .avatar,
+  [data-layout="portrait"] #combat .num img {
+    display: none;
+  }
+
+  [data-layout="portrait"] .chip,
+  [data-layout="portrait"] .chip.has-hero {
+    padding-left: 7px;
+  }
+
+  #settings .volume,
+  .setting .volume {
+    max-width: 100%;
+  }
+
+  .setting .volume input {
+    min-width: 0;
+  }
+}
+
+[data-layout="short"] .chip .b {
+  padding: 1px 4px;
+  font-size: 9px;
+  letter-spacing: 0;
+}
+
+/* sideways phones have no height to spare: the buttons stay slim but the finger target grows */
+[data-layout="short"] #actions button {
+  position: relative;
+}
+
+[data-layout="short"] #actions button::after {
+  content: "";
+  position: absolute;
+  inset: -4px 0;
+}
+
+/* no room for the word in the small player chips: the Spotlight is a star there */
+:is([data-layout="portrait"], [data-layout="short"]) .chip .b.spot {
+  font-size: 0;
+}
+
+:is([data-layout="portrait"], [data-layout="short"]) .chip .b.spot::before {
+  content: "★" / "Spotlight";
+  font-size: 11px;
+}
+
+@media (max-width: 720px) {
+  [data-layout="short"] #banner {
+    font-size: 12.5px;
+    line-height: 1.15;
+    white-space: normal;
+  }
 }

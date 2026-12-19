@@ -6,6 +6,7 @@ import './styles.css';
 import './premium.css';
 import { loadCardArt } from './view/cardArt';
 import { Game } from './game/Game';
+import { QA } from './utils/qa';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#game-canvas');
 
@@ -16,26 +17,42 @@ if (!canvas) {
 // Cards and table labels are painted to canvases once and cached, so the comic
 // lettering must be loaded before the first card is drawn.
 async function boot(el: HTMLCanvasElement): Promise<Game> {
-  // fonts and card illustrations both feed the cached card canvases; load them together
+  // Fonts and card illustrations both feed the cached card canvases, so the game waits for them
+  // behind the loading screen. A missing picture settles at once; the limit is for a stalled one.
+  const bar = document.querySelector<HTMLElement>('#boot-bar i');
   await Promise.race([
     Promise.all([
       document.fonts.load('400 48px "Bangers"'),
       document.fonts.load('700 20px "Comic Neue"'),
       document.fonts.load('italic 700 20px "Comic Neue"'),
-      loadCardArt(),
+      loadCardArt((part) => {
+        if (bar) bar.style.transform = `scaleX(${part})`;
+      }),
     ]),
-    new Promise((resolve) => setTimeout(resolve, 4000)),
+    new Promise((resolve) => setTimeout(resolve, 60000)),
   ]);
   const game = new Game(el);
   game.start();
+  document.querySelector('#boot')?.remove();
   return game;
 }
 
 const booting = boot(canvas);
 
+// Nothing else can tell the player why the page stays empty.
+booting.catch((error: unknown) => {
+  console.error(error);
+  document.querySelector('#boot')?.classList.add('failed');
+  const text = document.querySelector('#boot-text');
+  if (!text) return;
+  text.textContent = /webgl/i.test(String(error))
+    ? 'This game needs WebGL. Turn on hardware acceleration in your browser settings, or try another browser.'
+    : 'The game could not start. Please reload the page.';
+});
+
 // Test hooks exist from the first script tick: until the game has booted (fonts and card art),
 // each call waits for it and then forwards to the hooks the Game installs.
-if (!window.__THREE_GAME_TEST_HOOKS__) {
+if (QA && !window.__THREE_GAME_TEST_HOOKS__) {
   const real = () => booting.then(() => window.__THREE_GAME_TEST_HOOKS__!);
   window.__THREE_GAME_TEST_HOOKS__ = {
     seed: async (v) => (await real()).seed(v),
