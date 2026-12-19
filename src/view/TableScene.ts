@@ -33,6 +33,9 @@ const DISTRICT_MODELS: Partial<Record<DistrictId, string>> = {
 /** Boss miniature shown on the combat pad during the Final Showdown. */
 const BOSS_MODEL = 'models/boss/rift.glb';
 const BOSS_HEIGHT = 3.8;
+/** Light on the boss, and the strength of his portal glow: low enough that the bright map keeps its colour. */
+const BOSS_KEY = 5;
+const BOSS_RIM = 0.35;
 type BossPhase = 'hidden' | 'enter' | 'idle' | 'triumph' | 'defeat' | 'exit';
 /** Sorotan Media news drone: hovers over the leader and lights their seat. */
 const DRONE_MODEL = 'models/tokens/drone.glb';
@@ -68,23 +71,34 @@ interface Seat {
 const TABLE_SEATS: Seat[] = [
   { origin: new THREE.Vector3(0, 0, 4.5), yaw: 0 },
   { origin: new THREE.Vector3(-10.4, 0, 0.6), yaw: -Math.PI / 2 },
-  { origin: new THREE.Vector3(0, 0, -6.6), yaw: Math.PI },
+  { origin: new THREE.Vector3(0, 0, -6.5), yaw: Math.PI },
   { origin: new THREE.Vector3(10.4, 0, 0.6), yaw: Math.PI / 2 },
 ];
 /** Upright screens are too narrow for side seats: those two rivals move to a row behind the far one. */
 const PORTRAIT_SEATS: Seat[] = [
   TABLE_SEATS[0],
-  { origin: new THREE.Vector3(-4.2, 0, -8.0), yaw: Math.PI },
-  TABLE_SEATS[2],
-  { origin: new THREE.Vector3(4.2, 0, -8.0), yaw: Math.PI },
+  { origin: new THREE.Vector3(-4.2, 0, -8.25), yaw: Math.PI },
+  { origin: new THREE.Vector3(0, 0, -6.0), yaw: Math.PI },
+  { origin: new THREE.Vector3(4.2, 0, -8.25), yaw: Math.PI },
 ];
 /** Table area that must stay in view: cards of all four seats. */
 export const VIEW_BOUNDS = {
-  table: { x: 11.15, back: -7.4, front: 5.3 },
-  portrait: { x: 8.3, back: -8.75, front: 5.3 },
+  table: { x: 11.45, back: -7.75, front: 5.6 },
+  portrait: { x: 8.3, back: -9.4, front: 5.6 },
 };
-/** Widest a tableau may get before its cards start to overlap. */
-const ROW_WIDTH = 7.4;
+/** Tableau card size. Rivals sit farther from the camera, so their cards are larger; each faces its owner. */
+const TABLEAU = { table: { own: 1.2, rival: 1.45 }, portrait: { own: 1.12, rival: 1.38 } };
+/** Mat per seat: width along the seat, depth toward the middle. */
+const MATS = [{ w: 8.6, d: 1.96 }, { w: 9.2, d: 2.3 }, { w: 10.4, d: 2.3 }, { w: 9.2, d: 2.3 }];
+/** Mat width of the two rivals that share the back row on upright screens. */
+const BACK_ROW = 8.1;
+/** Rank track and Hero ID per seat (seat-local), clear of the districts and the decks. */
+const TRACKS = [
+  { track: [-1.6, -1.72], hero: [1.5, -1.72], dir: 1 },
+  { track: [2.0, -1.72], hero: [3.1, -2.8], dir: 1 },
+  { track: [-7.8, 0.1], hero: [6.0, 0.1], dir: -1 },
+  { track: [-2.0, -1.72], hero: [-3.1, -2.8], dir: -1 },
+];
 
 interface Tween {
   obj: THREE.Object3D;
@@ -344,18 +358,21 @@ export class TableScene {
     ctx.fillText('NOBLEMURE CITY', 512, 640);
     const tex = canvasTexture(c);
     const tableMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.62, metalness: 0 });
-    // print grade: richer ink, and a vignette that draws the eye to the middle of the board
+    // print grade: full colour with softened line work and contrast, so the cards stay the sharpest thing on the table
     tableMat.onBeforeCompile = (sh) => {
       sh.fragmentShader = sh.fragmentShader.replace(
         '#include <map_fragment>',
         `#include <map_fragment>
         {
           vec3 ink = diffuseColor.rgb;
-          ink = mix(vec3(dot(ink, vec3(0.2126, 0.7152, 0.0722))), ink, 1.1);
-          ink = mix(ink, ink * ink * (3.0 - 2.0 * clamp(ink, 0.0, 1.0)), 0.25);
-          ink *= 0.86;
+          vec3 soft = texture2D(map, vMapUv, 2.2).rgb; // a softer mip drops the fine line work
+          ink = mix(ink, soft, 0.55);
+          float l = dot(ink, vec3(0.2126, 0.7152, 0.0722));
+          ink = mix(vec3(l), ink, 1.12);
+          ink = mix(ink, vec3(0.36, 0.60, 0.80), 0.14);
+          ink *= 0.9;
           vec2 q = (vMapUv - 0.5) * vec2(1.0, 0.92);
-          diffuseColor.rgb = max(ink, 0.0) * mix(1.0, 0.5, smoothstep(0.26, 0.72, length(q)));
+          diffuseColor.rgb = max(ink, 0.0) * mix(1.0, 0.6, smoothstep(0.26, 0.72, length(q)));
         }`,
       );
     };
@@ -501,16 +518,18 @@ export class TableScene {
     const g = new THREE.Group();
     g.position.copy(seat.origin);
     g.rotation.y = seat.yaw;
-    const pad = decal(matSheet(), 8.4, 1.76);
+    const mat = MATS[i];
+    const at = TRACKS[i];
+    const pad = decal(matSheet(mat.w, mat.d), mat.w, mat.d);
     pad.material.emissive.set('#ffb300');
-    pad.material.emissiveMap = canvasTexture(matGlow());
+    pad.material.emissiveMap = canvasTexture(matGlow(mat.w, mat.d));
     pad.material.emissiveIntensity = 0;
     pad.position.set(0, 0.012, 0.1);
     g.add(pad);
     this.seatGlow.push(pad);
     const pips: THREE.Mesh[] = [];
     const plate = decal(rankPlate(4.8, 0.66, RANK_X), 4.8, 0.66);
-    plate.position.set(-1.6, 0.022, -1.72);
+    plate.position.set(at.track[0], 0.022, at.track[1]);
     g.add(plate);
     for (let r = 0; r < 10; r++) {
       const map = (PIP_MAPS[r] ??= rankPipTexture(r + 1));
@@ -518,7 +537,7 @@ export class TableScene {
         PIP_GEO,
         new THREE.MeshStandardMaterial({ map, color: '#ffffff', emissive: '#ffb800', emissiveMap: map, emissiveIntensity: 0, metalness: 0.1, roughness: 0.35 }),
       );
-      pip.position.set(-1.6 + RANK_X[r], 0.07, -1.72);
+      pip.position.set(at.track[0] + RANK_X[r] * at.dir, 0.07, at.track[1]);
       pip.rotation.y = -seat.yaw; // numbers read upright from the player's side
       pip.castShadow = true;
       g.add(pip);
@@ -526,7 +545,7 @@ export class TableScene {
     }
     this.rankPips.push(pips);
     const hero = new THREE.Mesh(roundedSlab(CARD_SIZE.w, CARD_SIZE.h * 2, CARD_SIZE.d, 0.06), this.edgeMat);
-    hero.position.set(1.5, 0.05, -1.72);
+    hero.position.set(at.hero[0], 0.05, at.hero[1]);
     hero.scale.setScalar(1.08);
     hero.castShadow = true;
     hero.receiveShadow = true;
@@ -657,6 +676,19 @@ export class TableScene {
     return { pos: v, quat: quat(0, seat.yaw, 0) };
   }
 
+  /** Where the k-th card of a tableau lies, left to right as its owner sees it. */
+  private tableauSlot(seat: number, k: number, count: number, equipped: boolean): Target {
+    const size = TABLEAU[this.seats === PORTRAIT_SEATS ? 'portrait' : 'table'][seat === 0 ? 'own' : 'rival'];
+    const card = CARD_SIZE.w * size;
+    const len = this.isBackRow(seat) ? BACK_ROW : MATS[seat].w;
+    const first = -len / 2 + 0.16 + card / 2;
+    const step = Math.min(card + 0.08, (-2 * first) / Math.max(1, count - 1));
+    const { pos, quat: q } = this.seatPoint(seat, first + k * step, 0.1, 0.03 + k * 0.004);
+    // a carried card lies sideways, a little smaller so it stays on the mat
+    if (!equipped) q.multiply(quat(0, Math.PI / 2, 0));
+    return { pos, quat: q, scale: equipped ? size : size * 0.86 };
+  }
+
   /** Bring the table in line with a state snapshot; new or moved cards tween. */
   sync(s: GameState, last: Action | null): void {
     const n = s.players.length;
@@ -697,10 +729,7 @@ export class TableScene {
       const all = [...row, ...items];
       all.forEach((uid, k) => {
         const equipped = p.items.find((i) => i.uid === uid)?.equipped ?? true;
-        const x = -3.5 + k * Math.min(0.92, ROW_WIDTH / Math.max(1, all.length - 1));
-        const { pos, quat: q } = this.seatPoint(seat, x, 0.1, 0.03 + k * 0.004);
-        if (!equipped) q.multiply(quat(0, Math.PI / 2, 0));
-        targets.set(uid, { pos, quat: q, scale: 0.85 });
+        targets.set(uid, this.tableauSlot(seat, k, all.length, equipped));
       });
       // rank pips
       this.rankPips[seat].forEach((pip, r) => {
@@ -1010,9 +1039,10 @@ export class TableScene {
       g.position.copy(seat.origin);
       g.rotation.y = seat.yaw;
       const back = this.isBackRow(i);
-      // the back row keeps only its cards; Rank is on the player chips
-      for (const part of g.children) if (part !== this.seatGlow[i] && part !== this.heroCards[i].mesh) part.visible = !back;
-      this.seatGlow[i].scale.y = back ? 0.8 : 1;
+      // no room for the rivals' Rank tracks here; Rank is on the player chips
+      const track = i === 0 || next === TABLE_SEATS;
+      for (const part of g.children) if (part !== this.seatGlow[i] && part !== this.heroCards[i].mesh) part.visible = track;
+      this.seatGlow[i].scale.set(back ? BACK_ROW / MATS[i].w : 1, next === PORTRAIT_SEATS ? 0.89 : 1, 1);
     });
     this.drone.holder = null; // hover again at the moved seat
     return true;
@@ -1196,8 +1226,8 @@ export class TableScene {
         fig.scale.setScalar(0.6 + 0.4 * e);
         b.portal.scale.setScalar(0.2 + 0.8 * e);
         portal.opacity = 0.55 * e;
-        b.light.intensity = 9 * e;
-        b.rim.intensity = 10 * e;
+        b.light.intensity = BOSS_KEY * e;
+        b.rim.intensity = BOSS_RIM * (10 * e);
         if (k >= 1) this.setBossPhase('idle');
         break;
       }
@@ -1207,14 +1237,14 @@ export class TableScene {
         fig.scale.setScalar(1);
         b.portal.scale.setScalar(1);
         portal.opacity = 0.4 + 0.15 * Math.sin(tt * 3);
-        b.light.intensity = 9;
-        b.rim.intensity = 8 + 3 * Math.sin(tt * 4.3);
+        b.light.intensity = BOSS_KEY;
+        b.rim.intensity = BOSS_RIM * (8 + 3 * Math.sin(tt * 4.3));
         break;
       case 'triumph': {
         const bump = Math.sin(k * Math.PI);
         fig.position.set(0, 0.15 + hover + bump * 0.35, 0);
         fig.scale.setScalar(1 + bump * 0.12);
-        b.rim.intensity = 8 + bump * 18;
+        b.rim.intensity = BOSS_RIM * (8 + bump * 18);
         if (k >= 1) this.setBossPhase('idle');
         break;
       }
@@ -1225,8 +1255,8 @@ export class TableScene {
         fig.rotation.set(-0.18 - 0.5 * fall, sway * (1 - k), 0.25 * fall);
         b.portal.scale.setScalar(1 + 0.6 * k);
         portal.opacity = 0.9 * (1 - k);
-        b.light.intensity = 9 * (1 - k);
-        b.rim.intensity = 20 * (1 - k);
+        b.light.intensity = BOSS_KEY * (1 - k);
+        b.rim.intensity = BOSS_RIM * (20 * (1 - k));
         if (k >= 1) this.hideBoss();
         break;
       }
@@ -1235,8 +1265,8 @@ export class TableScene {
         fig.position.set(0, 0.15 - e * BOSS_HEIGHT, 0);
         b.portal.scale.setScalar(1 - 0.8 * e);
         portal.opacity = 0.6 * (1 - e);
-        b.light.intensity = 9 * (1 - e);
-        b.rim.intensity = 8 * (1 - e);
+        b.light.intensity = BOSS_KEY * (1 - e);
+        b.rim.intensity = BOSS_RIM * (8 * (1 - e));
         if (k >= 1) this.hideBoss();
         break;
       }

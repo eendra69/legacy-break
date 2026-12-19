@@ -276,14 +276,15 @@ function panel(ctx: CanvasRenderingContext2D, w: number, h: number, r: number, f
   ctx.stroke();
 }
 
-/** Player mat: smoked glass with a fine border, so the cards stand clear of the busy map. */
-export function matSheet(): HTMLCanvasElement {
-  const [c, ctx] = sheet(1024, 214);
-  const g = ctx.createLinearGradient(0, 0, 0, 214);
+/** Player mat: smoked glass with a fine border, so the cards stand clear of the map. */
+export function matSheet(w: number, d: number): HTMLCanvasElement {
+  const H = Math.round((1024 * d) / w);
+  const [c, ctx] = sheet(1024, H);
+  const g = ctx.createLinearGradient(0, 0, 0, H);
   g.addColorStop(0, 'rgba(18,48,110,0.82)');
   g.addColorStop(1, 'rgba(11,31,74,0.82)');
   ctx.beginPath();
-  ctx.roundRect(6, 6, 1012, 202, 30);
+  ctx.roundRect(6, 6, 1012, H - 12, 30);
   ctx.fillStyle = g;
   ctx.fill();
   ctx.lineWidth = 5;
@@ -293,12 +294,13 @@ export function matSheet(): HTMLCanvasElement {
 }
 
 /** What lights up on the active player's mat: the border and a soft inner edge. */
-export function matGlow(): HTMLCanvasElement {
-  const [c, ctx] = sheet(1024, 214);
+export function matGlow(w: number, d: number): HTMLCanvasElement {
+  const H = Math.round((1024 * d) / w);
+  const [c, ctx] = sheet(1024, H);
   ctx.fillStyle = '#000000';
-  ctx.fillRect(0, 0, 1024, 214);
+  ctx.fillRect(0, 0, 1024, H);
   ctx.beginPath();
-  ctx.roundRect(8, 8, 1008, 198, 28);
+  ctx.roundRect(8, 8, 1008, H - 16, 28);
   ctx.clip();
   ctx.strokeStyle = '#ffffff';
   for (const [w, a] of [[64, 0.1], [40, 0.16], [12, 1]]) {
