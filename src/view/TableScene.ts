@@ -2,13 +2,13 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { CARD_BY_ID } from '../rules/cards';
-import { DISTRICT_IDS, DISTRICT_INFO, spotlightHolder } from '../rules/engine';
+import { DISTRICT_IDS, DISTRICT_INFO, spotlightHolder, unitCards } from '../rules/engine';
 import type { Action, Deck, DistrictId, GameEvent, GameState } from '../rules/types';
 import {
-  arenaSheet, decal, deckEdge, districtPlate, enamel, gold, hocFloor, matGlow, matSheet, rankPipGeometry, rankPipTexture, rankPlate, roundedSlab, tableFrame, traySheet,
+  arenaSheet, decal, deckEdge, districtPlate, enamel, gold, hocFloor, idleTag, matGlow, matSheet, roundedSlab, tableFrame, traySheet,
 } from './TableSet';
 import type { CueName } from '../audio/cues';
-import { cardBack, cardFace, heroFace, PALETTE, TITLE_FONT } from './cardArt';
+import { cardBack, cardFace, BOARD, heroBoard, rankSpot, PALETTE, TITLE_FONT } from './cardArt';
 import { heroKey, type HeroPick } from './heroes';
 import { CombatVfx } from '../vfx/CombatVfx';
 
@@ -45,11 +45,8 @@ const DRONE_ALT = 3.0;
 const TABLE_MAP = 'textures/noblemure-map.webp';
 /** Footprint a diorama is scaled into, on top of the 5 × 2.9 district base. */
 const DIORAMA_FIT = { w: 4.7, d: 2.7, z: -0.1 };
-/** Shared token parts (Rank track and district chaos). */
-const PIP_GEO = rankPipGeometry();
-const PIP_MAPS = Array.from({ length: 10 }, () => null as THREE.CanvasTexture | null);
-const RANK_X = Array.from({ length: 10 }, (_, i) => -2.07 + i * 0.46);
-const CHAOS_X = [1.45, 1.87, 2.29];
+/** Shared parts of the district chaos tokens. */
+const CHAOS_X = [1.53, 1.91, 2.29];
 const CHAOS_GEO = new THREE.CylinderGeometry(0.14, 0.14, 0.1, 20);
 const COMBAT_POS = new THREE.Vector3(0, 0, 1.0);
 /** Seconds the action die tumbles before it shows its value. */
@@ -88,17 +85,14 @@ export const VIEW_BOUNDS = {
 };
 /** Tableau card size. Rivals sit farther from the camera, so their cards are larger; each faces its owner. */
 const TABLEAU = { table: { own: 1.2, rival: 1.45 }, portrait: { own: 1.12, rival: 1.38 } };
+/** The "Not in use" tag beside a player's carried items. */
+const TAG = { w: 1.62, d: 0.42 };
 /** Mat per seat: width along the seat, depth toward the middle. */
 const MATS = [{ w: 8.6, d: 1.96 }, { w: 9.2, d: 2.3 }, { w: 10.4, d: 2.3 }, { w: 9.2, d: 2.3 }];
 /** Mat width of the two rivals that share the back row on upright screens. */
 const BACK_ROW = 8.1;
-/** Rank track and Hero ID per seat (seat-local), clear of the districts and the decks. */
-const TRACKS = [
-  { track: [-1.6, -1.72], hero: [1.5, -1.72], dir: 1 },
-  { track: [2.0, -1.72], hero: [3.1, -2.8], dir: 1 },
-  { track: [-7.8, 0.1], hero: [6.0, 0.1], dir: -1 },
-  { track: [-2.0, -1.72], hero: [-3.1, -2.8], dir: -1 },
-];
+/** Player board per seat, as an offset from the seat. Boards lie upright for the viewer, so every Rank can be read. */
+const BOARDS = [{ x: -6.1, z: -0.12, w: 3.3 }, { x: 2.33, z: 0.4, w: 2.2 }, { x: -6.62, z: 0.28, w: 2.65 }, { x: -2.33, z: 0.4, w: 2.2 }];
 
 interface Tween {
   obj: THREE.Object3D;
@@ -221,10 +215,10 @@ export class TableScene {
     t: 0,
   };
   private readonly chaosPips = new Map<DistrictId, THREE.Mesh[]>();
-  private readonly rankPips: THREE.Mesh[][] = [];
   private readonly seatGlow: THREE.Mesh[] = [];
-  /** Hero ID card per seat; flips over for the secret identity. */
-  private readonly heroCards: { mesh: THREE.Mesh; key: string; flip: number; to: number }[] = [];
+  /** Player board per seat with the marker on its Rank; turns over for the secret identity. */
+  private readonly boards: { mesh: THREE.Mesh; marker: THREE.Mesh; key: string; flip: number; to: number; rank: number; x: number; z: number }[] = [];
+  private readonly idleTags: THREE.Mesh[] = [];
   private heroPicks: HeroPick[] = [];
   private readonly sirens: THREE.PointLight[] = [];
   private readonly spot: THREE.SpotLight;
@@ -519,7 +513,6 @@ export class TableScene {
     g.position.copy(seat.origin);
     g.rotation.y = seat.yaw;
     const mat = MATS[i];
-    const at = TRACKS[i];
     const pad = decal(matSheet(mat.w, mat.d), mat.w, mat.d);
     pad.material.emissive.set('#ffb300');
     pad.material.emissiveMap = canvasTexture(matGlow(mat.w, mat.d));
@@ -527,31 +520,27 @@ export class TableScene {
     pad.position.set(0, 0.012, 0.1);
     g.add(pad);
     this.seatGlow.push(pad);
-    const pips: THREE.Mesh[] = [];
-    const plate = decal(rankPlate(4.8, 0.66, RANK_X), 4.8, 0.66);
-    plate.position.set(at.track[0], 0.022, at.track[1]);
-    g.add(plate);
-    for (let r = 0; r < 10; r++) {
-      const map = (PIP_MAPS[r] ??= rankPipTexture(r + 1));
-      const pip = new THREE.Mesh(
-        PIP_GEO,
-        new THREE.MeshStandardMaterial({ map, color: '#ffffff', emissive: '#ffb800', emissiveMap: map, emissiveIntensity: 0, metalness: 0.1, roughness: 0.35 }),
-      );
-      pip.position.set(at.track[0] + RANK_X[r] * at.dir, 0.07, at.track[1]);
-      pip.rotation.y = -seat.yaw; // numbers read upright from the player's side
-      pip.castShadow = true;
-      g.add(pip);
-      pips.push(pip);
+    const { w } = BOARDS[i];
+    const board = new THREE.Mesh(roundedSlab(w, 0.05, (w * BOARD.h) / BOARD.w, w * 0.04), this.edgeMat);
+    const marker = new THREE.Mesh(
+      new THREE.CylinderGeometry(w * 0.06, w * 0.068, 0.09, 32),
+      new THREE.MeshStandardMaterial({ color: '#ff3a22', emissive: '#ff2a10', emissiveIntensity: 0.25, transparent: true, opacity: 0.5, roughness: 0.12 }),
+    );
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(w * 0.064, w * 0.011, 10, 36), gold);
+    rim.rotation.x = Math.PI / 2;
+    marker.add(rim); // a gold rim, so the marker also stands out on a red board
+    for (const m of [board, marker]) {
+      m.castShadow = m === board;
+      m.receiveShadow = m === board;
+      m.visible = false;
+      this.root.add(m); // not in the seat's group: boards face the viewer
     }
-    this.rankPips.push(pips);
-    const hero = new THREE.Mesh(roundedSlab(CARD_SIZE.w, CARD_SIZE.h * 2, CARD_SIZE.d, 0.06), this.edgeMat);
-    hero.position.set(at.hero[0], 0.05, at.hero[1]);
-    hero.scale.setScalar(1.08);
-    hero.castShadow = true;
-    hero.receiveShadow = true;
-    hero.visible = false;
-    g.add(hero);
-    this.heroCards.push({ mesh: hero, key: '', flip: 0, to: 0 });
+    this.boards.push({ mesh: board, marker, key: '', flip: 0, to: 0, rank: 0, x: 0, z: 0 });
+    const tag = decal(idleTag(TAG.w, TAG.d), TAG.w, TAG.d);
+    tag.visible = false;
+    tag.renderOrder = 1; // both are see-through sheets: always paint the tag over the mat
+    this.root.add(tag); // not in the seat's group: it faces the viewer, not the owner
+    this.idleTags.push(tag);
     g.visible = false;
     g.userData.seat = i;
     this.root.add(g);
@@ -684,17 +673,43 @@ export class TableScene {
     return { pos: v, quat: quat(0, seat.yaw, 0) };
   }
 
-  /** Where the k-th card of a tableau lies, left to right as its owner sees it. */
-  private tableauSlot(seat: number, k: number, count: number, equipped: boolean): Target {
-    const size = TABLEAU[this.seats === PORTRAIT_SEATS ? 'portrait' : 'table'][seat === 0 ? 'own' : 'rival'];
+  /**
+   * A player's cards on their mat: what counts lies in a row, left to right as the owner sees it;
+   * items that are only carried wait in one fanned pile at the end, under a "Not in use" tag.
+   */
+  private tableau(seat: number, used: number[], idle: number[], targets: Map<number, Target>): void {
+    const portrait = this.seats === PORTRAIT_SEATS;
+    const { yaw } = this.seats[seat];
+    const size = TABLEAU[portrait ? 'portrait' : 'table'][seat === 0 ? 'own' : 'rival'];
+    const len = (this.isBackRow(seat) ? BACK_ROW : MATS[seat].w) - 0.32;
+    const depth = MATS[seat].d * (portrait ? 0.89 : 1);
+    const side = Math.abs(Math.sin(yaw)) > 0.5;
+
+    const small = size * 0.76;
+    const fan = Math.min(0.34, 1.2 / Math.max(1, idle.length - 1));
+    const pile = CARD_SIZE.w * small + fan * (idle.length - 1);
+    // the tag reads upright for the viewer: under the pile, or past its end on the side mats
+    const room = idle.length ? (side ? pile + TAG.d + 0.1 : Math.max(pile, TAG.w)) : 0;
+    const near = Math.cos(yaw) < -0.5 ? -1 : 1;
+    const start = len / 2 - room;
+    const pileX = side ? start : start + (room - pile) / 2;
+    const pileZ = side ? 0.1 : 0.1 - near * (depth / 2 - 0.06 - (CARD_SIZE.d * small) / 2);
+    idle.forEach((uid, k) => {
+      const at = this.seatPoint(seat, pileX + (CARD_SIZE.w * small) / 2 + k * fan, pileZ, 0.03 + k * 0.014);
+      targets.set(uid, { ...at, scale: small });
+    });
+    const tag = this.idleTags[seat];
+    tag.visible = idle.length > 0;
+    tag.position.copy(
+      side ? this.seatPoint(seat, len / 2 - TAG.d / 2, 0.1, 0.03).pos : this.seatPoint(seat, start + room / 2, 0.1 + near * (depth / 2 - 0.05 - TAG.d / 2), 0.03).pos,
+    );
+
     const card = CARD_SIZE.w * size;
-    const len = this.isBackRow(seat) ? BACK_ROW : MATS[seat].w;
-    const first = -len / 2 + 0.16 + card / 2;
-    const step = Math.min(card + 0.08, (-2 * first) / Math.max(1, count - 1));
-    const { pos, quat: q } = this.seatPoint(seat, first + k * step, 0.1, 0.03 + k * 0.004);
-    // a carried card lies sideways, a little smaller so it stays on the mat
-    if (!equipped) q.multiply(quat(0, Math.PI / 2, 0));
-    return { pos, quat: q, scale: equipped ? size : size * 0.86 };
+    const free = len - (idle.length ? room + 0.16 : 0) - card;
+    const step = Math.min(card + 0.08, free / Math.max(1, used.length - 1));
+    used.forEach((uid, k) => {
+      targets.set(uid, { ...this.seatPoint(seat, -len / 2 + card / 2 + k * step, 0.1, 0.03 + k * 0.004), scale: size });
+    });
   }
 
   /** Bring the table in line with a state snapshot; new or moved cards tween. */
@@ -727,31 +742,26 @@ export class TableScene {
       });
     }
     // each player's tableau: ally, unit, powers, items
+    const carried = new Set<number>();
+    for (const tag of this.idleTags) tag.visible = false;
     s.players.forEach((p, pi) => {
       const seat = this.seatOf[pi];
       const row: number[] = [];
       if (p.ally !== null) row.push(p.ally);
-      if (p.unit !== null) row.push(p.unit);
+      row.push(...unitCards(p));
+      if (p.teamUp !== null) row.push(p.teamUp);
       row.push(...p.powers);
-      const items = p.items.map((i) => i.uid);
-      const all = [...row, ...items];
-      all.forEach((uid, k) => {
-        const equipped = p.items.find((i) => i.uid === uid)?.equipped ?? true;
-        targets.set(uid, this.tableauSlot(seat, k, all.length, equipped));
-      });
-      // rank pips
-      this.rankPips[seat].forEach((pip, r) => {
-        const mat = pip.material as THREE.MeshStandardMaterial;
-        mat.emissiveIntensity = r < p.rank ? (p.finalist ? 0.6 : 0.28) : 0;
-        mat.color.set(r < p.rank ? '#ffc21a' : '#5f7bb5');
-        pip.position.y = r < p.rank ? 0.1 : 0.05;
-      });
+      for (const i of p.items) if (i.equipped) row.push(i.uid);
+      row.push(...p.jinx);
+      const idle = p.items.filter((i) => !i.equipped).map((i) => i.uid);
+      idle.forEach((uid) => carried.add(uid));
+      this.tableau(seat, row, idle, targets);
       const pick = this.heroPicks[pi];
-      const hc = this.heroCards[seat];
+      const hc = this.boards[seat];
       if (pick) {
         const key = heroKey(pick);
         if (hc.key !== key) {
-          const mat = (side: 'hero' | 'civilian') => new THREE.MeshStandardMaterial({ map: canvasTexture(heroFace(pick, side)), roughness: 0.36 });
+          const mat = (side: 'hero' | 'civilian') => new THREE.MeshStandardMaterial({ map: canvasTexture(heroBoard(pick, side)), roughness: 0.36 });
           const old = hc.mesh.material;
           if (Array.isArray(old)) old.slice(2, 4).forEach((m) => { (m as THREE.MeshStandardMaterial).map?.dispose(); m.dispose(); });
           hc.mesh.material = [this.edgeMat, this.edgeMat, mat('hero'), mat('civilian'), this.edgeMat, this.edgeMat];
@@ -761,7 +771,14 @@ export class TableScene {
         hc.to = p.side === 'civilian' ? Math.PI : 0;
         if (this.reducedMotion) hc.flip = hc.to;
       }
+      const spot = BOARDS[seat], at = this.seats[seat].origin, cell = rankSpot(p.rank);
+      hc.mesh.position.set(at.x + spot.x, 0.05, at.z + spot.z);
+      if (hc.rank === 0 || this.reducedMotion) hc.x = hc.z = NaN; // start on the circle, no slide
+      hc.rank = p.rank;
       hc.mesh.visible = !!pick && !this.isBackRow(seat);
+      hc.marker.userData.to = { x: hc.mesh.position.x + (cell.x / BOARD.w - 0.5) * spot.w, z: hc.mesh.position.z + ((cell.y - BOARD.h / 2) / BOARD.w) * spot.w };
+      (hc.marker.material as THREE.MeshStandardMaterial).color.set(p.finalist ? '#ffc21a' : '#ff3a22');
+      if (Number.isNaN(hc.x)) ({ x: hc.x, z: hc.z } = hc.marker.userData.to);
       const glow = this.seatGlow[seat].material as THREE.MeshStandardMaterial;
       glow.emissiveIntensity = pi === s.active && s.phase !== 'gameOver' ? 1.4 : 0;
       glow.color.set(p.ko ? '#ffb3bb' : '#ffffff');
@@ -788,6 +805,7 @@ export class TableScene {
         mesh.scale.setScalar(t.scale);
         this.cards.set(uid, mesh);
       }
+      mesh.userData.idle = carried.has(uid);
       const side = effect(uid)?.side;
       if (isNew && (side || enhancer(uid))) {
         this.tweenTo(mesh, t, 0.5, 2, {
@@ -1047,9 +1065,9 @@ export class TableScene {
       g.position.copy(seat.origin);
       g.rotation.y = seat.yaw;
       const back = this.isBackRow(i);
-      // no room for the rivals' Rank tracks here; Rank is on the player chips
+      // the two rivals in the back row have no room for a board; Rank is on the player chips
       const track = i === 0 || next === TABLE_SEATS;
-      for (const part of g.children) if (part !== this.seatGlow[i] && part !== this.heroCards[i].mesh) part.visible = track;
+      for (const part of g.children) if (part !== this.seatGlow[i]) part.visible = track;
       this.seatGlow[i].scale.set(back ? BACK_ROW / MATS[i].w : 1, next === PORTRAIT_SEATS ? 0.89 : 1, 1);
     });
     this.drone.holder = null; // hover again at the moved seat
@@ -1335,11 +1353,11 @@ export class TableScene {
   }
 
   /** The face-up card under the ray. Fingers are wide: with `reach` (NDC) the nearest card close by also counts. */
-  cardAt(raycaster: THREE.Raycaster, camera: THREE.Camera, point: THREE.Vector2, reach: THREE.Vector2 | null): { defId: string } | { seat: number } | null {
-    const found = new Map<THREE.Object3D, { defId: string } | { seat: number }>();
-    for (const m of this.cards.values()) if (m.visible) found.set(m, { defId: m.userData.defId as string });
+  cardAt(raycaster: THREE.Raycaster, camera: THREE.Camera, point: THREE.Vector2, reach: THREE.Vector2 | null): { defId: string; idle?: boolean } | { seat: number } | null {
+    const found = new Map<THREE.Object3D, { defId: string; idle?: boolean } | { seat: number }>();
+    for (const m of this.cards.values()) if (m.visible) found.set(m, { defId: m.userData.defId as string, idle: m.userData.idle as boolean });
     for (const m of Object.values(this.discardTops)) if (m.visible) found.set(m, { defId: m.userData.defId as string });
-    this.heroCards.forEach(({ mesh }, seat) => mesh.visible && this.seatGroup(seat).visible && found.set(mesh, { seat }));
+    this.boards.forEach(({ mesh }, seat) => mesh.visible && found.set(mesh, { seat }));
     const hit = raycaster.intersectObjects([...found.keys()], false)[0];
     if (hit) return found.get(hit.object)!;
     if (!reach) return null;
@@ -1361,7 +1379,10 @@ export class TableScene {
     }
     if (this.boss.phase === 'enter') this.boss.t = 1;
     this.drone.t = 1;
-    for (const hc of this.heroCards) hc.flip = hc.to;
+    for (const hc of this.boards) {
+      hc.flip = hc.to;
+      if (hc.marker.userData.to) ({ x: hc.x, z: hc.z } = hc.marker.userData.to);
+    }
     this.update(0, camera);
     this.vfx.clear(); // after the cards land, so their hits are dropped too
     this.sounds = [];
@@ -1376,14 +1397,22 @@ export class TableScene {
     this.heroPicks = picks;
   }
 
-  private updateHeroCards(dt: number): void {
-    for (const hc of this.heroCards) {
+  private updateBoards(dt: number): void {
+    for (const hc of this.boards) {
       if (hc.flip !== hc.to) {
         const step = dt * Math.PI * 2.2;
         hc.flip = Math.abs(hc.to - hc.flip) <= step ? hc.to : hc.flip + Math.sign(hc.to - hc.flip) * step;
       }
-      hc.mesh.rotation.z = hc.flip;
-      hc.mesh.position.y = 0.05 + Math.sin(hc.flip) * 0.55;
+      hc.mesh.rotation.x = hc.flip; // over the long edge, so the other side is upright too
+      hc.mesh.position.y = 0.05 + Math.sin(hc.flip) * 1.2;
+      // the marker is lifted off while the board turns over, and slides to a new Rank
+      hc.marker.visible = hc.mesh.visible && Math.sin(hc.flip) < 0.05;
+      const to = hc.marker.userData.to as { x: number; z: number } | undefined;
+      if (!to) continue;
+      const k = 1 - Math.exp(-dt * 7);
+      hc.x += (to.x - hc.x) * k;
+      hc.z += (to.z - hc.z) * k;
+      hc.marker.position.set(hc.x, 0.12, hc.z);
     }
   }
 
@@ -1398,7 +1427,7 @@ export class TableScene {
         dt = 0;
       }
     }
-    this.updateHeroCards(dt);
+    this.updateBoards(dt);
     for (let i = this.tweens.length - 1; i >= 0; i--) {
       const tw = this.tweens[i];
       if (tw.delay > 0) {

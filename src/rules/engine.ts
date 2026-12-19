@@ -3,6 +3,7 @@ import type {
   Action,
   CardDef,
   CombatState,
+  CombatVillain,
   Deck,
   DistrictId,
   GameEvent,
@@ -11,6 +12,8 @@ import type {
   Penalty,
   PlayerState,
   RulesConfig,
+  VillainEdge,
+  UnitId,
 } from './types';
 
 export const DEFAULT_CONFIG: RulesConfig = {
@@ -120,6 +123,8 @@ export function cardValue(s: GameState, uid: number): number {
       return (d.bonus ?? 0) * 2;
     case 'unit':
       return 2;
+    case 'teamup':
+      return 3;
     case 'enhancer':
     case 'wandering':
     case 'trap':
@@ -188,6 +193,9 @@ export function createGame(opts: NewGameOptions): GameState {
     hand: [],
     items: [],
     unit: null,
+    unit2: null,
+    teamUp: null,
+    jinx: [],
     powers: [],
     ally: null,
     side: 'hero',
@@ -217,12 +225,12 @@ function dealStart(s: GameState, p: PlayerState): void {
 
 // ---------------------------------------------------------------- derived values
 
-export function slotUsage(s: GameState, p: PlayerState): Record<'head' | 'body' | 'feet' | 'hands', number> {
-  const u = { head: 0, body: 0, feet: 0, hands: 0 };
+export function slotUsage(s: GameState, p: PlayerState): Record<'head' | 'body' | 'feet' | 'hands' | 'ride', number> {
+  const u = { head: 0, body: 0, feet: 0, hands: 0, ride: 0 };
   for (const it of p.items) {
     if (!it.equipped) continue;
     const slot = def(s, it.uid).slot;
-    if (slot === 'head' || slot === 'body' || slot === 'feet') u[slot]++;
+    if (slot === 'head' || slot === 'body' || slot === 'feet' || slot === 'ride') u[slot]++;
     else if (slot === 'hand1') u.hands += 1;
     else if (slot === 'hand2') u.hands += 2;
   }
@@ -232,11 +240,43 @@ export function slotUsage(s: GameState, p: PlayerState): Record<'head' | 'body' 
 /** Hand gadget capacity: 2, or 3 with Rivet. */
 /** Cards a player may keep at the end of the turn (Supply Line raises it). */
 export function handLimitFor(s: GameState, p: PlayerState): number {
-  return s.config.handLimit + (unitOf(s, p) === 'support' ? 2 : 0);
+  return s.config.handLimit + (hasUnit(s, p, 'support') ? 2 : 0);
 }
 
-function unitOf(s: GameState, p: PlayerState): string | null {
-  return p.unit !== null ? def(s, p.unit).unit ?? null : null;
+/** The player's unit cards: one, or two with a Team-Up. */
+export function unitCards(p: PlayerState): number[] {
+  return [p.unit, p.unit2].filter((u): u is number => u !== null);
+}
+
+/** The card of this unit type on the player's table, if any. */
+export function unitCard(s: GameState, p: PlayerState, unit: UnitId): number | undefined {
+  return unitCards(p).find((u) => def(s, u).unit === unit);
+}
+
+function hasUnit(s: GameState, p: PlayerState, unit: UnitId): boolean {
+  return unitCard(s, p, unit) !== undefined;
+}
+
+/** A Team-Up with a single unit cancels that unit's drawbacks. */
+function noDrawbacks(p: PlayerState): boolean {
+  return p.teamUp !== null && p.unit2 === null;
+}
+
+/** A unit leaves the table; the other one moves up, and a Team-Up with no unit left is discarded. */
+function leaveUnit(s: GameState, ev: GameEvent[], p: PlayerState, uid: number): void {
+  if (p.unit === uid) p.unit = p.unit2;
+  p.unit2 = null;
+  discard(s, uid);
+  if (p.unit === null && p.teamUp !== null) {
+    log(s, ev, `${p.name} has no unit left for the ${nm(s, p.teamUp)}.`);
+    discard(s, p.teamUp);
+    p.teamUp = null;
+  }
+}
+
+/** Bonus of the strongest power on a rival's table. */
+export function strongestRivalPower(s: GameState, pid: number): number {
+  return Math.max(0, ...s.players.filter((o) => o.id !== pid).flatMap((o) => o.powers.map((u) => def(s, u).bonus ?? 0)));
 }
 
 export function handCapacity(s: GameState, p: PlayerState): number {
@@ -284,6 +324,11 @@ function allyDef(s: GameState, pid: number): CardDef | null {
   return a === null ? null : def(s, a);
 }
 
+/** The ally or first power with this ability, if any. */
+function teamWith(s: GameState, pid: number, key: keyof CardDef): number | undefined {
+  const p = s.players[pid];
+  return [...(p.ally !== null ? [p.ally] : []), ...p.powers].find((u) => def(s, u)[key]);
+}
 function allyHas(s: GameState, pid: number, key: keyof CardDef): boolean {
   return !!allyDef(s, pid)?.[key];
 }
@@ -318,6 +363,17 @@ export function labHardened(s: GameState, pid: number): number {
 }
 
 /** Strength of one hero fighter in the current combat (excludes one-shots). */
+/** What the lingering traps in front of this player do to them in the current combat. */
+export function jinxMod(s: GameState, pid: number): number {
+  const c = s.combat;
+  const p = s.players[pid];
+  if (!c || (pid !== s.active && pid !== c.helper)) return 0;
+  const at = activeDistrict(s);
+  const l = p.jinx.map((u) => def(s, u).linger!);
+  const mods = l.reduce((t, x) => t + (x.mod ?? 0) + (at && districtChaos(s, at) >= 1 ? x.chaosMod ?? 0 : 0), 0);
+  return mods - (l.some((x) => x.noRank) ? p.rank : 0);
+}
+
 export function fighterStrength(s: GameState, pid: number): number {
   const p = s.players[pid];
   const c = s.combat;
@@ -327,11 +383,16 @@ export function fighterStrength(s: GameState, pid: number): number {
     const d = def(s, it.uid);
     t += d.bonus ?? 0;
     if (c && d.vsTagBonus && combatHasTag(s, c, d.vsTagBonus.tag)) t += d.vsTagBonus.bonus;
+    if (c && d.districtBonus && activeDistrict(s) === d.districtBonus.district) t += d.districtBonus.bonus;
   }
   for (const uid of p.powers) {
     const d = def(s, uid);
     t += d.bonus ?? 0;
     if (c && d.vsTagBonus && combatHasTag(s, c, d.vsTagBonus.tag)) t += d.vsTagBonus.bonus;
+    if (c && d.vsLevelBonus && c.villains.some((v) => (def(s, v.uid).level ?? 0) >= d.vsLevelBonus!.level)) t += d.vsLevelBonus.bonus;
+    const at = activeDistrict(s);
+    if (c && at && d.chaosBonus && districtChaos(s, at) >= 1) t += d.chaosBonus;
+    if (d.absorbPower) t += strongestRivalPower(s, pid);
   }
   if (p.ally !== null) {
     const a = def(s, p.ally);
@@ -340,6 +401,7 @@ export function fighterStrength(s: GameState, pid: number): number {
     if (a.withTagBonus && p.items.some((i) => i.equipped && def(s, i.uid).tags?.includes(a.withTagBonus!.tag))) t += a.withTagBonus.bonus;
     if (c && a.districtBonus && activeDistrict(s) === a.districtBonus.district) t += a.districtBonus.bonus;
     t += synergy(s, pid)?.bonus ?? 0;
+    if (c && c.helper !== null && (pid === s.active || pid === c.helper)) t += a.teamBonus ?? 0;
     if (c && a.bond && c.helper !== null) {
       const partner = pid === s.active ? c.helper : pid === c.helper ? s.active : null;
       const pAlly = partner !== null ? s.players[partner].ally : null;
@@ -350,15 +412,15 @@ export function fighterStrength(s: GameState, pid: number): number {
       t += Math.min(a.perHandItemBonus.max, hands * a.perHandItemBonus.each);
     }
   }
-  if (p.unit !== null && c) {
-    const unit = def(s, p.unit).unit;
-    if (unit === 'strike' && c.helper === null && pid === s.active) t += 1;
-    if (unit === 'support' && c.helper !== null) t += 2;
+  for (const uid of c ? unitCards(p) : []) {
+    const unit = def(s, uid).unit;
+    if (unit === 'strike' && c!.helper === null && pid === s.active) t += 1;
+    if (unit === 'support' && c!.helper !== null) t += 2;
     const ad = activeDistrict(s);
     if (unit === 'rescue') t += ad && districtChaos(s, ad) >= 1 ? 3 : 1;
-    if (unit === 'recon') t -= 1; // light gear
+    if (unit === 'recon' && !noDrawbacks(p)) t -= 1; // light gear
   }
-  t += labHardened(s, pid);
+  t += labHardened(s, pid) + jinxMod(s, pid);
   t += p.side === 'hero' ? 1 : -1;
   return t;
 }
@@ -369,6 +431,53 @@ export function heroTotal(s: GameState): number {
   let t = fighterStrength(s, s.active);
   if (c.helper !== null) t += fighterStrength(s, c.helper);
   for (const o of c.oneshots) if (o.side === 'heroes') t += def(s, o.uid).bonus ?? 0;
+  return t;
+}
+
+/** Chaos that strengthens the villains in this fight: none while Permafrost is in it. */
+function combatChaos(s: GameState): number {
+  const d = activeDistrict(s);
+  const helper = s.combat?.helper ?? null;
+  const calm = allyHas(s, s.active, 'calmsChaos') || (helper !== null && allyHas(s, helper, 'calmsChaos'));
+  return d && !calm ? districtChaos(s, d) : 0;
+}
+
+/** How many times a villain's conditional bonus applies right now. */
+function edgeCount(s: GameState, v: CombatVillain, edge: VillainEdge): number {
+  const c = s.combat!;
+  const p = s.players[s.active];
+  switch (edge.when) {
+    case 'wandered':
+      return v.wandered ? 1 : 0;
+    case 'alone':
+      return c.helper === null ? 1 : 0;
+    case 'spotlight':
+      return spotlightHolder(s) === p.id ? 1 : 0;
+    case 'bare':
+      return slotUsage(s, p)[edge.slot] === 0 ? 1 : 0;
+    case 'perPower':
+      return p.powers.length;
+    case 'perHandGadget':
+      return p.items.filter((i) => i.equipped && ['hand1', 'hand2'].includes(def(s, i.uid).slot ?? 'none')).length;
+    case 'perChaos':
+      return combatChaos(s);
+    case 'perGangMate':
+      return c.villains.filter((o) => o !== v && def(s, o.uid).tags?.includes(edge.tag)).length;
+  }
+}
+
+/** Strength the villains in this fight gain from their own abilities. */
+export function villainAbility(s: GameState): number {
+  const c = s.combat;
+  if (!c) return 0;
+  const fighters = [s.active, ...(c.helper !== null ? [c.helper] : [])];
+  let t = 0;
+  for (const v of c.villains) {
+    const d = def(s, v.uid);
+    if (d.districtMod && activeDistrict(s) === d.districtMod.district) t += d.districtMod.mod;
+    if (d.vsUnit && fighters.some((f) => hasUnit(s, s.players[f], d.vsUnit!.unit) && !noDrawbacks(s.players[f]))) t += d.vsUnit.mod;
+    if (d.edge) t += d.edge.mod * edgeCount(s, v, d.edge);
+  }
   return t;
 }
 
@@ -386,22 +495,15 @@ export function villainTotal(s: GameState): number {
       t += def(s, e).enhance ?? 0;
       if (spotlight) t += s.config.spotlightEnhancerBonus;
     }
-    if (d.districtMod && activeDistrict(s) === d.districtMod.district) t += d.districtMod.mod;
-    if (d.vsUnit) {
-      const hit = fighters.some((f) => {
-        const u = s.players[f].unit;
-        return u !== null && def(s, u).unit === d.vsUnit!.unit;
-      });
-      if (hit) t += d.vsUnit.mod;
-    }
   }
+  t += villainAbility(s);
   if (ignoreUpTo > 0) {
     const ignorable = c.villains.flatMap((v) => v.enhancers.map((e) => def(s, e).enhance ?? 0)).filter((e) => e > 0 && e <= ignoreUpTo);
     if (ignorable.length) t -= Math.max(...ignorable) + (spotlight ? s.config.spotlightEnhancerBonus : 0);
   }
   for (const o of c.oneshots) if (o.side === 'villains') t += def(s, o.uid).bonus ?? 0;
   const d = activeDistrict(s);
-  if (d) t += districtChaos(s, d) + (d === 'ruins' ? 2 : 0);
+  if (d) t += combatChaos(s) + (d === 'ruins' ? 2 : 0);
   return t + notorietyBonus(s);
 }
 
@@ -423,7 +525,9 @@ export function combatTreasures(s: GameState): number {
   if (!c) return 0;
   let t = 0;
   for (const v of c.villains) {
-    let n = def(s, v.uid).treasures ?? 0;
+    const vd = def(s, v.uid);
+    let n = vd.treasures ?? 0;
+    if (vd.districtLoot && activeDistrict(s) === vd.districtLoot.district) n += vd.districtLoot.n;
     for (const e of v.enhancers) n += def(s, e).treasureMod ?? 0;
     t += Math.max(0, n);
   }
@@ -431,7 +535,7 @@ export function combatTreasures(s: GameState): number {
   if (d === 'downtown') t += 1;
   if (d === 'ruins') t += 2;
   t += allyDef(s, s.active)?.extraLoot ?? 0;
-  if (c.helper === null && unitOf(s, s.players[s.active]) === 'strike') t += 1; // Clean Sweep
+  if (c.helper === null && hasUnit(s, s.players[s.active], 'strike')) t += 1; // Clean Sweep
   return t;
 }
 
@@ -446,7 +550,7 @@ function fleeBonus(s: GameState, p: PlayerState): number {
   for (const it of p.items) if (it.equipped) b += def(s, it.uid).fleeBonus ?? 0;
   for (const uid of p.powers) b += def(s, uid).fleeBonus ?? 0;
   if (p.ally !== null) b += (def(s, p.ally).fleeBonus ?? 0) + (synergy(s, p.id)?.fleeBonus ?? 0);
-  if (p.unit !== null) b += def(s, p.unit).fleeBonus ?? 0;
+  for (const uid of unitCards(p)) b += def(s, uid).fleeBonus ?? 0;
   if (p.side === 'civilian') b += 1;
   if (activeDistrict(s) === 'harbor') b += 1;
   return b;
@@ -520,12 +624,30 @@ function removeItem(s: GameState, p: PlayerState, uid: number): void {
   discard(s, uid);
 }
 
+/** A trap takes hold: at once, or by staying in front of its victim. */
+function springTrap(s: GameState, ev: GameEvent[], pid: number, uid: number): void {
+  const d = def(s, uid);
+  if (d.linger) {
+    s.players[pid].jinx.push(uid);
+    log(s, ev, `${d.name} hangs over ${s.players[pid].name} until their next combat is over.`);
+  } else {
+    discard(s, uid);
+    applyPenalty(s, ev, pid, d.trap!);
+  }
+}
+
 function applyPenalty(s: GameState, ev: GameEvent[], pid: number, pen: Penalty): void {
   const p = s.players[pid];
   switch (pen.kind) {
-    case 'loseRank':
-      changeRank(s, ev, pid, -pen.n, false);
+    case 'loseRank': {
+      const heal = p.rank > 1 ? p.powers.find((u) => def(s, u).healRank && !s.usedThisTurn.includes(s.cards[u])) : undefined;
+      if (heal !== undefined) {
+        s.usedThisTurn.push(s.cards[heal]);
+        log(s, ev, `${nm(s, heal)}: ${p.name} loses 1 Rank fewer.`);
+      }
+      changeRank(s, ev, pid, -(pen.n - (heal !== undefined ? 1 : 0)), false);
       break;
+    }
     case 'loseSlot': {
       const lost = p.items.filter((it) => {
         if (!it.equipped) return false;
@@ -555,11 +677,23 @@ function applyPenalty(s: GameState, ev: GameEvent[], pid: number, pen: Penalty):
     case 'loseUnit':
       if (p.unit === null) log(s, ev, `${p.name} has no unit to lose.`);
       else {
-        log(s, ev, `${p.name} loses the unit ${nm(s, p.unit)}.`);
-        discard(s, p.unit);
-        p.unit = null;
+        const lost = p.unit2 ?? p.unit; // with two, the latest to join
+        log(s, ev, `${p.name} loses the unit ${nm(s, lost)}.`);
+        leaveUnit(s, ev, p, lost);
       }
       break;
+    case 'collapse': {
+      applyPenalty(s, ev, pid, { kind: 'loseUnit' });
+      applyPenalty(s, ev, pid, { kind: 'loseAlly' });
+      applyPenalty(s, ev, pid, { kind: 'loseItems', n: 1 });
+      const weakest = [...p.powers].sort((a, b) => (def(s, a).rank ?? 0) - (def(s, b).rank ?? 0))[0];
+      if (weakest !== undefined) {
+        removeFrom(p.powers, weakest);
+        discard(s, weakest);
+        log(s, ev, `${p.name} loses the power ${nm(s, weakest)}.`);
+      }
+      break;
+    }
     case 'loseAlly':
       if (p.ally === null) log(s, ev, `${p.name} has no ally to lose.`);
       else if (def(s, p.ally).immuneLoss) log(s, ev, `${nm(s, p.ally)} stands firm.`);
@@ -648,8 +782,7 @@ function answerCall(s: GameState, ev: GameEvent[], pid: number, uid: number): vo
   if (d.kind === 'villain') {
     startCombat(s, ev, [uid], false);
   } else if (d.kind === 'trap') {
-    applyPenalty(s, ev, pid, d.trap!);
-    discard(s, uid);
+    springTrap(s, ev, pid, uid);
     s.phase = 'troubleOrLoot';
   } else {
     p.hand.push(uid);
@@ -736,7 +869,7 @@ function resolveCombat(s: GameState, ev: GameEvent[]): void {
   if (d) {
     const ds = s.districts.find((x) => x.id === d)!;
     const from = ds.chaos;
-    const calm = won && [s.active, c.helper].some((f) => f !== null && unitOf(s, s.players[f]) === 'rescue'); // Calm the Streets
+    const calm = won && [s.active, c.helper].some((f) => f !== null && hasUnit(s, s.players[f], 'rescue')); // Calm the Streets
     ds.chaos = Math.max(0, Math.min(s.config.maxChaos, ds.chaos + (won ? (calm ? -2 : -1) : 1)));
     if (ds.chaos !== from) {
       ev.push({ type: 'chaos', district: d, from, to: ds.chaos });
@@ -789,13 +922,13 @@ function advanceFlee(s: GameState, ev: GameEvent[]): void {
       continue;
     }
     const ally = p.ally !== null ? def(s, p.ally) : null;
-    const vdef = def(s, c.villains[step.villainIdx].uid);
-    if (ally?.autoEscapeTag && vdef.tags?.includes(ally.autoEscapeTag)) {
-      log(s, ev, `${p.name} escapes ${vdef.name} automatically thanks to ${ally.name}.`);
-      c.fleeQueue.shift();
-      continue;
-    }
-    return; // needs a decision
+    c.fleeQueue = c.fleeQueue.filter((f) => {
+      const vdef = def(s, c.villains[f.villainIdx].uid);
+      const auto = f.player === step.player && !!ally?.autoEscapeTag && !!vdef.tags?.includes(ally.autoEscapeTag);
+      if (auto) log(s, ev, `${p.name} escapes ${vdef.name} automatically thanks to ${ally!.name}.`);
+      return !auto;
+    });
+    if (c.fleeQueue[0]?.player === step.player) return; // needs a decision
   }
   endCombat(s, ev);
 }
@@ -807,6 +940,14 @@ function endCombat(s: GameState, ev: GameEvent[]): void {
     for (const e of v.enhancers) discard(s, e);
   }
   for (const o of c.oneshots) discard(s, o.uid);
+  for (const f of [s.active, c.helper]) {
+    if (f === null) continue;
+    for (const uid of s.players[f].jinx) {
+      discard(s, uid);
+      log(s, ev, `${nm(s, uid)} no longer hangs over ${s.players[f].name}.`);
+    }
+    s.players[f].jinx = [];
+  }
   s.combat = null;
   s.phase = 'postTurn';
   if (s.players[s.active].ko) endTurn(s, ev);
@@ -854,13 +995,31 @@ function picksFrom(uids: number[], pool: number[]): boolean {
   return new Set(uids).size === uids.length && uids.every((u) => pool.includes(u));
 }
 
+/** Cards this level-up may take from the discards: one of each, and only with the right unit. */
+export function fetchable(s: GameState, pid: number, uid: number): number[] {
+  const f = def(s, uid).fetchWith;
+  if (!f || !f.units.some((u) => hasUnit(s, s.players[pid], u))) return [];
+  const seen = new Set<string>();
+  return [...s.discards.alarm, ...s.discards.arsenal].filter((u) => def(s, u).kind === f.kind && !seen.has(s.cards[u]) && !!seen.add(s.cards[u]));
+}
+
 /** Cards that may be played at any moment, also in a rival's turn outside a fight. */
 function anytimePlays(s: GameState, pid: number, ally: boolean): Action[] {
   const out: Action[] = [];
   for (const uid of s.players[pid].hand) {
     const d = def(s, uid);
     if (d.kind === 'levelup') {
-      for (const tgt of s.players) if (!tgt.ko && tgt.rank + 1 < s.config.maxRank) out.push({ t: 'levelUp', p: pid, uid, target: tgt.id });
+      const full = (p: PlayerState) => p.rank + 1 >= s.config.maxRank;
+      if (d.stealRank) {
+        if (!full(s.players[pid])) for (const tgt of s.players) if (tgt.id !== pid && !tgt.ko && tgt.rank > 1) out.push({ t: 'levelUp', p: pid, uid, target: tgt.id });
+        continue;
+      }
+      const picks = fetchable(s, pid, uid);
+      for (const tgt of s.players) {
+        if (tgt.ko || full(tgt)) continue;
+        if (tgt.id === pid && picks.length) for (const fetch of picks) out.push({ t: 'levelUp', p: pid, uid, target: pid, fetch });
+        else out.push({ t: 'levelUp', p: pid, uid, target: tgt.id });
+      }
     } else if (d.kind === 'trap') {
       for (const tgt of s.players) if (!tgt.ko) out.push({ t: 'trap', p: pid, uid, target: tgt.id });
     } else if (d.kind === 'ally' && ally) out.push({ t: 'playAlly', p: pid, uid });
@@ -921,7 +1080,10 @@ export function legalActions(s: GameState, pid: number): Action[] {
   }
 
   if (s.phase === 'combat' && s.combat!.stage === 'flee') {
-    out.push({ t: 'flee', p: pid, method: 'roll' });
+    // against several villains, the victim picks the order
+    const steps = s.combat!.fleeQueue.filter((f) => f.player === pid);
+    if (steps.length > 1) for (const f of steps) out.push({ t: 'flee', p: pid, method: 'roll', villain: f.villainIdx });
+    else out.push({ t: 'flee', p: pid, method: 'roll' });
     if (p.ally !== null && !def(s, p.ally).noSacrifice) {
       const c = s.combat!;
       // the fighter may take the helper along
@@ -945,15 +1107,22 @@ export function legalActions(s: GameState, pid: number): Action[] {
     for (const uid of p.hand) {
       const d = def(s, uid);
       if (d.kind === 'item') out.push({ t: 'playItem', p: pid, uid });
-      if (d.kind === 'unit' && (p.unit === null || def(s, p.unit).unit !== d.unit)) out.push({ t: 'playUnit', p: pid, uid });
+      if (d.kind === 'unit' && !hasUnit(s, p, d.unit!)) {
+        if (p.unit2 === null) out.push({ t: 'playUnit', p: pid, uid });
+        else for (const replace of unitCards(p)) out.push({ t: 'playUnit', p: pid, uid, replace });
+      }
+      if (d.kind === 'teamup' && p.unit !== null && p.teamUp === null) out.push({ t: 'playTeamUp', p: pid, uid });
       if (d.kind === 'power' && powerRankTotal(s, p) + (d.rank ?? 0) <= p.rank) out.push({ t: 'playPower', p: pid, uid });
     }
     for (const uid of p.powers) out.push({ t: 'drop', p: pid, uid });
-    if (p.unit !== null) out.push({ t: 'drop', p: pid, uid: p.unit });
+    for (const uid of unitCards(p)) out.push({ t: 'drop', p: pid, uid });
     for (const it of p.items) out.push({ t: it.equipped ? 'unequip' : 'equip', p: pid, uid: it.uid });
+    for (const uid of [...(p.ally !== null ? [p.ally] : []), ...p.powers]) {
+      if (!def(s, uid).scanHand || s.usedThisTurn.includes(s.cards[uid])) continue;
+      for (const o of s.players) if (o.id !== pid && !o.ko && o.hand.length) out.push({ t: 'scan', p: pid, uid, target: o.id });
+    }
     const ally = p.ally !== null ? def(s, p.ally) : null;
     if (ally && !s.usedThisTurn.includes(ally.id)) {
-      if (ally.scanHand) for (const o of others) if (o.hand.length) out.push({ t: 'scan', p: pid, target: o.id });
       if (ally.passSpotlight && spotlightHolder(s) === pid) {
         for (const o of others) {
           const blocked = o.ally !== null && def(s, o.ally).blockSpotlightPass;
@@ -1070,16 +1239,28 @@ export function apply(state: GameState, a: Action): ApplyResult {
       log(s, ev, `${p.name} puts away ${nm(s, a.uid)}.`);
       break;
     case 'drop':
-      if (p.unit === a.uid) p.unit = null;
-      else removeFrom(p.powers, a.uid);
-      discard(s, a.uid);
       log(s, ev, `${p.name} gives up ${nm(s, a.uid)}.`);
+      if (unitCards(p).includes(a.uid)) leaveUnit(s, ev, p, a.uid);
+      else {
+        removeFrom(p.powers, a.uid);
+        discard(s, a.uid);
+      }
       break;
     case 'playUnit':
       removeFrom(p.hand, a.uid);
-      if (p.unit !== null) discard(s, p.unit);
-      p.unit = a.uid;
+      if (p.unit !== null && p.teamUp !== null && a.replace === undefined) p.unit2 = a.uid;
+      else {
+        const old = a.replace ?? p.unit;
+        if (old !== null) discard(s, old);
+        if (old !== null && old === p.unit2) p.unit2 = a.uid;
+        else p.unit = a.uid;
+      }
       log(s, ev, `${p.name} joins ${nm(s, a.uid)}.`);
+      break;
+    case 'playTeamUp':
+      removeFrom(p.hand, a.uid);
+      p.teamUp = a.uid;
+      log(s, ev, `${p.name} plays ${nm(s, a.uid)}: room for a second unit.`);
       break;
     case 'playPower':
       removeFrom(p.hand, a.uid);
@@ -1113,20 +1294,31 @@ export function apply(state: GameState, a: Action): ApplyResult {
     case 'levelUp':
       removeFrom(p.hand, a.uid);
       discard(s, a.uid);
-      log(s, ev, `${p.name} plays ${nm(s, a.uid)} for ${s.players[a.target].name}.`);
-      changeRank(s, ev, a.target, 1, false);
+      if (def(s, a.uid).stealRank) {
+        log(s, ev, `${p.name} plays ${nm(s, a.uid)} on ${s.players[a.target].name}.`);
+        changeRank(s, ev, a.target, -1, false);
+        changeRank(s, ev, a.p, 1, false);
+      } else {
+        log(s, ev, `${p.name} plays ${nm(s, a.uid)} for ${s.players[a.target].name}.`);
+        changeRank(s, ev, a.target, 1, false);
+      }
+      if (a.fetch !== undefined) {
+        removeFrom(s.discards[def(s, a.fetch).deck], a.fetch);
+        p.hand.push(a.fetch);
+        log(s, ev, `${p.name} takes ${nm(s, a.fetch)} from the discards.`);
+      }
       if (s.combat) reopenWindow(s, a.p);
       break;
     case 'trap':
       removeFrom(p.hand, a.uid);
-      discard(s, a.uid);
       log(s, ev, `${p.name} springs the trap ${nm(s, a.uid)} on ${s.players[a.target].name}.`);
       {
-        const guard = a.target !== a.p ? allyDef(s, a.target)?.cancelTrapOn : undefined;
-        if (guard && rollDie(s, ev, a.target, (v) => v >= guard)) {
-          log(s, ev, `${nm(s, s.players[a.target].ally!)} sees through the trap. Cancelled.`);
+        const guard = a.target !== a.p ? teamWith(s, a.target, 'cancelTrapOn') : undefined;
+        if (guard !== undefined && rollDie(s, ev, a.target, (v) => v >= def(s, guard).cancelTrapOn!)) {
+          log(s, ev, `${nm(s, guard)} sees through the trap. Cancelled.`);
+          discard(s, a.uid);
         } else {
-          applyPenalty(s, ev, a.target, def(s, a.uid).trap!);
+          springTrap(s, ev, a.target, a.uid);
         }
       }
       if (s.combat) reopenWindow(s, a.p);
@@ -1140,8 +1332,8 @@ export function apply(state: GameState, a: Action): ApplyResult {
         break;
       }
       const allyPeek = allyDef(s, a.p)?.peekAlarm ?? 0;
-      const recon = unitOf(s, p) === 'recon'; // Scout Ahead: 1 more card
-      const peekN = recon ? Math.max(1, allyPeek) + 1 : allyPeek;
+      const recon = unitCard(s, p, 'recon'); // Scout Ahead: 1 more card
+      const peekN = recon !== undefined ? Math.max(1, allyPeek) + 1 : allyPeek;
       if (peekN > 1) {
         const cards: number[] = [];
         for (let i = 0; i < peekN; i++) {
@@ -1151,7 +1343,7 @@ export function apply(state: GameState, a: Action): ApplyResult {
         if (cards.length > 1) {
           s.peek = cards;
           s.phase = 'peek';
-          const who = allyPeek > 1 && p.ally !== null ? nm(s, p.ally) : nm(s, p.unit!);
+          const who = allyPeek > 1 && p.ally !== null ? nm(s, p.ally) : nm(s, recon!);
           log(s, ev, `${who} scouts ahead: ${p.name} looks at the top ${cards.length} Alarm cards.`);
           break;
         }
@@ -1181,9 +1373,9 @@ export function apply(state: GameState, a: Action): ApplyResult {
     case 'scan': {
       const t = s.players[a.target];
       const seen = t.hand[randInt(s, t.hand.length)];
-      s.usedThisTurn.push(s.cards[p.ally!]);
+      s.usedThisTurn.push(s.cards[a.uid]);
       ev.push({ type: 'reveal', player: a.p, target: a.target, uid: seen });
-      log(s, ev, `${nm(s, p.ally!)} scans ${t.name}'s hand for ${p.name}.`);
+      log(s, ev, `${p.name} reads a card in ${t.name}'s hand with ${nm(s, a.uid)}.`);
       break;
     }
     case 'passSpotlight': {
@@ -1221,7 +1413,7 @@ export function apply(state: GameState, a: Action): ApplyResult {
       removeFrom(p.hand, a.uid);
       removeFrom(p.hand, a.villainUid);
       discard(s, a.uid);
-      s.combat!.villains.push({ uid: a.villainUid, enhancers: [] });
+      s.combat!.villains.push({ uid: a.villainUid, enhancers: [], wandered: true });
       log(s, ev, `${p.name} calls ${nm(s, a.villainUid)} into the combat!`);
       reopenWindow(s, a.p);
       break;
@@ -1277,6 +1469,10 @@ export function apply(state: GameState, a: Action): ApplyResult {
     }
     case 'flee': {
       const c = s.combat!;
+      if (a.villain !== undefined) {
+        const i = c.fleeQueue.findIndex((f) => f.player === a.p && f.villainIdx === a.villain);
+        c.fleeQueue.unshift(...c.fleeQueue.splice(i, 1));
+      }
       const step = c.fleeQueue[0];
       if (a.method === 'sacrifice') {
         log(s, ev, `${p.name} sacrifices ${nm(s, p.ally!)} to escape.`);
@@ -1301,7 +1497,8 @@ export function apply(state: GameState, a: Action): ApplyResult {
       } else {
         const vdef = def(s, c.villains[step.villainIdx].uid);
         const die = randInt(s, 6) + 1;
-        const mod = fleeBonus(s, p) + (vdef.fleeMod ?? 0);
+        const penalty = vdef.fleeMod ?? 0;
+        const mod = fleeBonus(s, p) + (penalty < 0 && teamWith(s, a.p, 'ignoreFleePenalty') !== undefined ? 0 : penalty);
         const ok = die + mod >= s.config.fleeTarget;
         ev.push({ type: 'dice', player: a.p, value: die, success: ok });
         log(s, ev, `${p.name} tries to escape ${vdef.name}: rolled ${die} (${mod >= 0 ? '+' : ''}${mod}) — ${ok ? 'escaped' : 'caught'}.`);
@@ -1373,12 +1570,16 @@ export function checkInvariants(s: GameState): void {
     p.hand.forEach((u) => add(u, `hand ${p.id}`));
     p.items.forEach((i) => add(i.uid, `items ${p.id}`));
     p.powers.forEach((u) => add(u, `powers ${p.id}`));
-    if (p.unit !== null) add(p.unit, `unit ${p.id}`);
+    unitCards(p).forEach((u) => add(u, `unit ${p.id}`));
+    p.jinx.forEach((u) => add(u, `lingering trap ${p.id}`));
+    if (p.teamUp !== null) add(p.teamUp, `team-up ${p.id}`);
+    if (p.unit === null && (p.unit2 !== null || p.teamUp !== null)) throw new Error(`${p.name} has a Team-Up without a unit.`);
+    if (p.unit2 !== null && (p.teamUp === null || def(s, p.unit!).unit === def(s, p.unit2).unit)) throw new Error(`${p.name} may not have these two units.`);
     if (p.ally !== null) add(p.ally, `ally ${p.id}`);
     if (p.rank < 1 || p.rank > s.config.maxRank) throw new Error(`Invalid Rank: ${p.rank}`);
     if (powerRankTotal(s, p) > p.rank) throw new Error(`${p.name}'s powers exceed their Rank.`);
     const u = slotUsage(s, p);
-    if (u.head > 1 || u.body > 1 || u.feet > 1 || u.hands > handCapacity(s, p)) throw new Error(`${p.name}'s slots are over the limit.`);
+    if (u.head > 1 || u.body > 1 || u.feet > 1 || u.ride > 1 || u.hands > handCapacity(s, p)) throw new Error(`${p.name}'s slots are over the limit.`);
   }
   if (s.combat) {
     for (const v of s.combat.villains) {

@@ -57,8 +57,8 @@ describe('M3 card effects', () => {
 
   it('loseAlly: Night Market Fixer takes your ally, but not Talia', () => {
     const s = cleanGame();
-    const torque = give(s, 0, 'a_torque');
-    const st = loseAndRoll(run(s, { t: 'playAlly', p: 0, uid: torque }).state, 'v_fixer', 1, 'harbor');
+    const murmur = give(s, 0, 'a_murmur');
+    const st = loseAndRoll(run(s, { t: 'playAlly', p: 0, uid: murmur }).state, 'v_fixer', 1);
     expect(st.players[0].ally).toBeNull();
 
     const t = cleanGame();

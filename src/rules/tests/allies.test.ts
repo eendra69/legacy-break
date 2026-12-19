@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { allyWorth } from '../bots';
 import { checkInvariants, combatTreasures, fighterStrength, heroTotal, legalActions, spotlightHolder, villainTotal } from '../engine';
 import type { GameState } from '../types';
-import { cleanGame, give, passAll, rngForDie, run, stackAlarm } from './helpers';
+import { cleanGame, give, passAll, rngForDie, run, stackAlarm, take } from './helpers';
 
 const kick = (district: 'harbor' | 'downtown' | 'ruins' = 'downtown') => ({ t: 'kick', p: 0, district }) as const;
 
@@ -47,12 +48,14 @@ describe('allies from the full roster', () => {
     expect(villainTotal(st)).toBe(8); // +5 enhancer ignored
   });
 
-  it('Rivet: +3 with a vehicle, one extra hand gadget, given back when Rivet goes', () => {
+  it('Rivet: +1 per hand gadget up to +3, one extra hand gadget, given back when Rivet goes', () => {
     let st = withAlly(cleanGame(), 0, 'a_rivet').state;
-    st = withItem(st, 0, 'i_bike');
-    expect(fighterStrength(st, 0)).toBe(1 + 1 + 3 + 1 + 1); // rank + Rivet + vehicle + bike + Hero Mode
-    for (let i = 0; i < 3; i++) st = withItem(st, 0, 'i_gauntlet');
-    expect(st.players[0].items.filter((i) => i.equipped)).toHaveLength(4);
+    for (let i = 0; i < 3; i++) {
+      expect(fighterStrength(st, 0)).toBe(1 + 2 + 1 + i * (2 + 1)); // rank + Rivet + Hero Mode, then gauntlet 2 + Rivet 1 each
+      st = withItem(st, 0, 'i_gauntlet');
+    }
+    expect(fighterStrength(st, 0)).toBe(4 + 9);
+    expect(st.players[0].items.filter((i) => i.equipped)).toHaveLength(3);
     checkInvariants(st);
     discardAlly(st, 0);
     st = run(st, { t: 'flipSide', p: 0 }).state;
@@ -73,7 +76,7 @@ describe('allies from the full roster', () => {
   it('Patch: absorbs an equipment loss on a failed escape, then leaves', () => {
     let st = withAlly(cleanGame(), 0, 'a_patch').state;
     st = withItem(st, 0, 'i_topeng');
-    stackAlarm(st, 'v_drone'); // level 4 vs 1+1+1+1 = tie, bad stuff: lose 1 item
+    stackAlarm(st, 'v_fault'); // bad stuff: lose 3 items
     st = passAll(run(st, kick()).state).state;
     st.rng = rngForDie(1);
     st = run(st, { t: 'flee', p: 0, method: 'roll' }).state;
@@ -82,8 +85,8 @@ describe('allies from the full roster', () => {
     checkInvariants(st);
   });
 
-  it('Det. Hale: cancels another player’s trap on 4+, not on 3 or lower', () => {
-    for (const [face, kept] of [[4, true], [3, false]] as const) {
+  it('Det. Hale: cancels another player’s trap on 3+, not on 2 or lower', () => {
+    for (const [face, kept] of [[3, true], [2, false]] as const) {
       const s = withAlly(cleanGame(), 0, 'a_hale').state;
       s.players[0].rank = 3;
       const trap = give(s, 1, 't_bocor');
@@ -206,6 +209,95 @@ describe('allies from the full roster', () => {
     st = run(st, legalActions(st, 0).find((a) => a.t === 'askHelp' && a.target === 1)!).state;
     st = run(st, { t: 'answerHelp', p: 1, accept: true }).state;
     expect(fighterStrength(st, 0)).toBe(1 + 2 + 1 + 1);
-    expect(fighterStrength(st, 1)).toBe(1 + 1 + 1 + 1);
+    expect(fighterStrength(st, 1)).toBe(1 + 2 + 1 + 1);
+  });
+});
+
+describe('Callout, Murmur and Permafrost', () => {
+  const joined = (s: GameState, helper = 1): GameState => ({ ...s, combat: { ...s.combat!, helper } });
+
+  it('Callout: +3 only with a helper in the fight, on either side, and +1 with Energy Blast', () => {
+    const s = withAlly(cleanGame(), 0, 'a_callout').state;
+    stackAlarm(s, 'v_null');
+    const st = run(s, kick()).state;
+    expect(fighterStrength(st, 0)).toBe(1 + 2 + 1); // rank + Callout + Hero Mode
+    expect(fighterStrength(joined(st), 0)).toBe(4 + 3);
+    st.players[0].powers.push(take(st, 'p_ledakan'));
+    expect(fighterStrength(st, 0)).toBe(4 + 2 + 1); // the power's own +2, Callout's +1
+
+    const h = withAlly(cleanGame(), 1, 'a_callout').state;
+    stackAlarm(h, 'v_null');
+    const ht = run(h, kick()).state;
+    expect(fighterStrength(joined(ht), 1)).toBe(4 + 3);
+    expect(fighterStrength(joined(ht, 2), 1)).toBe(4); // not in this fight
+  });
+
+  it('Murmur: +2 with Telekinesis or Sonic Scream', () => {
+    for (const [power, own] of [['p_tk', 2], ['p_sonic', 1]] as const) {
+      const s = withAlly(cleanGame(), 0, 'a_murmur').state;
+      expect(fighterStrength(s, 0)).toBe(4);
+      s.players[0].powers.push(take(s, power));
+      expect(fighterStrength(s, 0)).toBe(4 + own + 2);
+    }
+  });
+
+  it('Permafrost: Chaos and villains that feed on it add nothing, for the fighter or a helper', () => {
+    for (const owner of [0, 1]) {
+      const s = withAlly(cleanGame(), owner, 'a_permafrost').state;
+      s.districts.find((d) => d.id === 'harbor')!.chaos = 2;
+      stackAlarm(s, 'v_ember');
+      const st = run(s, kick('harbor')).state;
+      expect(villainTotal(st)).toBe(owner === 0 ? 6 : 6 + 2 + 4);
+      expect(villainTotal(joined(st))).toBe(6);
+    }
+  });
+
+  it('Permafrost: a villain cannot lower the escape roll', () => {
+    for (const [ally, success] of [['a_permafrost', true], ['a_callout', false]] as const) {
+      const s = withAlly(cleanGame(), 0, ally).state;
+      stackAlarm(s, 'v_stalker'); // escape rolls -2
+      const st = passAll(run(s, kick('downtown')).state).state;
+      st.rng = rngForDie(5);
+      expect(run(st, { t: 'flee', p: 0, method: 'roll' }).events.find((e) => e.type === 'dice')).toMatchObject({ value: 5, success });
+    }
+  });
+});
+
+describe('vehicles', () => {
+  it('one vehicle is in use at a time; equipping another swaps them', () => {
+    let st = withItem(withItem(cleanGame(), 0, 'i_bike'), 0, 'i_van');
+    const [bike, van] = st.players[0].items;
+    expect([bike.equipped, van.equipped]).toEqual([true, false]);
+    st = run(st, { t: 'equip', p: 0, uid: van.uid }).state;
+    expect(st.players[0].items.map((i) => i.equipped)).toEqual([false, true]);
+    checkInvariants(st);
+  });
+
+  it('Torque gets +2 from a vehicle in use, not from a carried one', () => {
+    const st = withItem(withAlly(cleanGame(), 0, 'a_torque').state, 0, 'i_van');
+    expect(fighterStrength(st, 0)).toBe(1 + 2 + 1 + 2 + 2); // rank + Torque + Hero Mode + van + synergy
+    st.players[0].items[0].equipped = false;
+    expect(fighterStrength(st, 0)).toBe(1 + 2 + 1);
+  });
+
+  it('Harbor Jet Ski: +3 more at the harbor; Pursuit Cruiser: +2 more vs Redline', () => {
+    const total = (item: string, villain: string, district: 'harbor' | 'downtown') => {
+      const s = withItem(cleanGame(), 0, item);
+      stackAlarm(s, villain);
+      return heroTotal(run(s, kick(district)).state);
+    };
+    expect(total('i_jetski', 'v_null', 'harbor')).toBe(1 + 1 + 1 + 3);
+    expect(total('i_jetski', 'v_null', 'downtown')).toBe(1 + 1 + 1);
+    expect(total('i_cruiser', 'v_preman', 'downtown')).toBe(1 + 1 + 1 + 2);
+    expect(total('i_cruiser', 'v_null', 'downtown')).toBe(1 + 1 + 1);
+  });
+
+  it('bots weigh what an ally does, not only the printed bonus', () => {
+    const s = cleanGame();
+    const rivet = take(s, 'a_rivet');
+    const talia = take(s, 'a_talia'); // printed +3, Rivet +2
+    expect(allyWorth(s, s.players[0], talia)).toBeGreaterThan(allyWorth(s, s.players[0], rivet));
+    for (let i = 0; i < 2; i++) s.players[0].items.push({ uid: take(s, 'i_gauntlet'), equipped: true });
+    expect(allyWorth(s, s.players[0], rivet)).toBeGreaterThan(allyWorth(s, s.players[0], talia));
   });
 });

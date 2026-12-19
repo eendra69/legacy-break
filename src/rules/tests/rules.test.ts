@@ -61,25 +61,25 @@ describe('combat', () => {
 
   it('a helper adds strength and takes the promised treasure first', () => {
     const s = cleanGame();
-    stackAlarm(s, 'v_penembak'); // level 3 vs 2 alone
+    stackAlarm(s, 'v_fixer'); // level 3 at the harbor vs 2 alone, 2 loot
     let st = run(s, kick, { t: 'askHelp', p: 0, target: 1, share: 1 }, { t: 'answerHelp', p: 1, accept: true }).state;
     expect(heroTotal(st)).toBe(4);
     st = passAll(st).state;
     expect(st.players[0].rank).toBe(2);
     expect(st.players[1].rank).toBe(1);
     expect(st.players[1].hand).toHaveLength(1);
-    expect(st.players[0].hand).toHaveLength(0);
+    expect(st.players[0].hand).toHaveLength(1);
   });
 
   it('a wandering villain joins the fight', () => {
     const s = cleanGame();
-    stackAlarm(s, 'v_preman');
     give(s, 1, 'w_bala');
     give(s, 1, 'v_preman');
+    stackAlarm(s, 'v_preman');
     let st = run(s, kick, { t: 'pass', p: 0 }).state;
     st = run(st, legalActions(st, 1).find((a) => a.t === 'wandering')!).state;
     expect(st.combat!.villains).toHaveLength(2);
-    expect(villainTotal(st)).toBe(2);
+    expect(villainTotal(st)).toBe(1 + 1 + 4); // each Redline thug adds 2 for the other
   });
 });
 

@@ -19,7 +19,9 @@ export function actionLabel(s: GameState, a: Action): string {
     case 'equip':
       return `Equip ${card(a.uid)}`;
     case 'playUnit':
-      return 'Join this unit';
+      return a.replace === undefined ? 'Join this unit' : `Join, and leave ${card(a.replace)}`;
+    case 'playTeamUp':
+      return 'Form a Team-Up';
     case 'playPower':
       return 'Activate power';
     case 'playAlly':
@@ -31,6 +33,8 @@ export function actionLabel(s: GameState, a: Action): string {
       return `Sell ${a.uids.length} item${a.uids.length === 1 ? '' : 's'} (${gold} gold) → +1 Rank`;
     }
     case 'levelUp':
+      if (def(s, a.uid).stealRank) return `Steal a Rank from ${s.players[a.target].name}`;
+      if (a.fetch !== undefined) return `Raise your Rank, take ${card(a.fetch)}`;
       return `Raise ${a.target === a.p ? 'your' : `${s.players[a.target].name}'s`} Rank`;
     case 'trap':
       return `Trap ${name(a.target)}`;
@@ -56,13 +60,14 @@ export function actionLabel(s: GameState, a: Action): string {
     case 'pass':
       return 'Continue';
     case 'flee':
+      if (a.villain !== undefined) return `Roll to escape ${card(s.combat!.villains[a.villain].uid)}`;
       if (a.method === 'roll') return 'Roll the Action Die to escape';
       if (a.method === 'sacrifice') return `Sacrifice ${card(s.players[a.p].ally!)}${a.saveHelper ? `, save ${s.players[s.combat!.helper!].name} too` : ''}`;
       return `Use ${card(a.uid!)}`;
     case 'peekPick':
       return `Answer: ${card(a.uid)}`;
     case 'scan':
-      return `${card(s.players[a.p].ally!)}: scan ${s.players[a.target].name}’s hand`;
+      return `${card(a.uid)}: ${s.players[a.target].name}`;
     case 'passSpotlight':
       return `${card(s.players[a.p].ally!)}: pass the Spotlight to ${s.players[a.target].name}`;
     case 'lootPick':
@@ -80,6 +85,7 @@ export function actionHandCard(s: GameState, a: Action): number | null {
   switch (a.t) {
     case 'playItem':
     case 'playUnit':
+    case 'playTeamUp':
     case 'playPower':
     case 'playAlly':
     case 'levelUp':

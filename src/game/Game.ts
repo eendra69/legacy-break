@@ -1,6 +1,6 @@
 import { QA } from '../utils/qa';
 import { boot } from '../ui/bootScreen';
-import { cardArtLoaded, cardFace, closeUp, hasArt, heroArtLoaded, heroFace, kindLabel, loadRemainingArt, setLateArtHandler, wantArt } from '../view/cardArt';
+import { cardArtLoaded, cardFace, closeUp, hasArt, heroArtLoaded, heroBoard, kindLabel, loadRemainingArt, setLateArtHandler, wantArt } from '../view/cardArt';
 import { assignHeroes, HERO_BY_ID, heroKey, type HeroPick } from '../view/heroes';
 import * as THREE from 'three';
 import { Loop } from '../core/Loop';
@@ -348,7 +348,10 @@ export class Game {
     const r = this.aim(x, y);
     const hit = this.table.cardAt(this.raycaster, this.camera, this.pointer, touch ? new THREE.Vector2(48 / r.width, 48 / r.height) : null);
     if (!hit) return null;
-    if ('defId' in hit) return this.peekCard(hit.defId);
+    if ('defId' in hit) {
+      const card = this.peekCard(hit.defId);
+      return hit.idle ? { ...card, key: `${card.key}:idle`, kind: `${card.kind} · Not in use` } : card;
+    }
     const p = s.players[this.table.playerAt(hit.seat)];
     const pick = p && this.heroes[p.id];
     if (!pick) return null;
@@ -358,7 +361,7 @@ export class Game {
       name: h.title,
       kind: `${p.name}, ${p.side === 'hero' ? 'Hero Mode' : 'Secret Identity'}`,
       text: p.origin ? `${ORIGINS[p.origin].ability}: ${ORIGINS[p.origin].text}` : h.blurb,
-      face: () => closeUp(() => heroFace(pick, p.side)),
+      face: () => closeUp(() => heroBoard(pick, p.side, p.rank)),
     };
   }
 
@@ -466,8 +469,14 @@ export class Game {
           this.table.sync(s, null);
           if (name === 'combat') {
             s.players[HUMAN].rank = 4; // shows Notoriety (+3) in the combat panel
-            const i = s.decks.alarm.findIndex((u) => s.cards[u] === 'v_static');
-            if (i >= 0) s.decks.alarm.push(s.decks.alarm.splice(i, 1)[0]);
+            const uid = Number(Object.keys(s.cards).find((u) => s.cards[Number(u)] === 'v_static'));
+            const i = s.decks.alarm.indexOf(uid);
+            if (i >= 0) s.decks.alarm.splice(i, 1);
+            else {
+              const hand = s.players.find((p) => p.hand.includes(uid))!.hand; // dealt out: swap it for the bottom card
+              hand[hand.indexOf(uid)] = s.decks.alarm.shift()!;
+            }
+            s.decks.alarm.push(uid);
             this.dispatch({ t: 'kick', p: HUMAN, district: 'downtown' });
           }
         } else if (name === 'showdown') {

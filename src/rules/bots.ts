@@ -10,6 +10,7 @@ import {
   isLegal,
   legalActions,
   spotlightHolder,
+  strongestRivalPower,
   villainTotal,
 } from './engine';
 import type { Action, DistrictId, GameState, PlayerState } from './types';
@@ -36,6 +37,37 @@ function itemBonus(s: GameState, uid: number): number {
   return def(s, uid).bonus ?? 0;
 }
 
+/** What an ally adds to a typical fight for this player: the printed bonus plus the worth of its ability now. */
+export function allyWorth(s: GameState, p: PlayerState, uid: number): number {
+  const d = def(s, uid);
+  const worn = p.items.filter((i) => i.equipped).map((i) => def(s, i.uid));
+  let t = (d.bonus ?? 0) + (d.fleeBonus ?? 0) * 0.35 + (d.vsTagBonus?.bonus ?? 0) * 0.35 + (d.districtBonus?.bonus ?? 0) * 0.35;
+  if (d.withTagBonus) t += d.withTagBonus.bonus * (worn.some((i) => i.tags?.includes(d.withTagBonus!.tag)) ? 1 : 0.1);
+  if (d.perHandItemBonus) t += Math.min(d.perHandItemBonus.max, worn.filter((i) => i.slot === 'hand1' || i.slot === 'hand2').length * d.perHandItemBonus.each);
+  const syn = d.powerSynergy;
+  if (syn && p.powers.some((u) => syn.powers.includes(s.cards[u]))) t += (syn.bonus ?? 0) + (syn.fleeBonus ?? 0) * 0.35;
+  t += (d.teamBonus ?? 0) * 0.4 + (d.extraLoot ?? 0) * 0.5;
+  for (const key of ['immuneLoss', 'absorbPenalty', 'extraHandSlot', 'calmsChaos', 'peekAlarm', 'ignoreEnhancerUpTo'] as const) if (d[key]) t += 0.5;
+  for (const key of ['cancelTrapOn', 'ignoreFleePenalty', 'passSpotlight', 'returnOnSacrificeOn', 'autoEscapeTag'] as const) if (d[key]) t += 0.25;
+  return t;
+}
+
+/** The same for a power: the printed bonus plus the worth of its ability. */
+export function powerWorth(s: GameState, p: PlayerState, uid: number): number {
+  const d = def(s, uid);
+  let t = (d.bonus ?? 0) + (d.fleeBonus ?? 0) * 0.35 + (d.vsTagBonus?.bonus ?? 0) * 0.35 + (d.vsLevelBonus?.bonus ?? 0) * 0.35 + (d.chaosBonus ?? 0) * 0.5;
+  if (d.absorbPower) t += strongestRivalPower(s, p.id);
+  if (d.healRank) t += 0.7;
+  if (d.cancelTrapOn || d.ignoreFleePenalty) t += 0.25;
+  return t;
+}
+
+/** How much a card from the discards is worth to this player. */
+function fetchWorth(s: GameState, p: PlayerState, uid: number): number {
+  const kind = def(s, uid).kind;
+  return kind === 'ally' ? allyWorth(s, p, uid) : kind === 'power' ? powerWorth(s, p, uid) : 1;
+}
+
 // ---------------------------------------------------------------- bargaining
 
 /** What a set of table items is worth to a player: the best gear they can wear, plus a little for resale. */
@@ -46,7 +78,7 @@ function gearWorth(s: GameState, p: PlayerState, uids: number[]): number {
   };
   const inSlot = (slot: string) => uids.filter((u) => (def(s, u).slot ?? 'none') === slot).map(value).sort((a, b) => b - a);
   let t = inSlot('none').reduce((x, y) => x + y, 0);
-  for (const slot of ['head', 'body', 'feet']) t += inSlot(slot)[0] ?? 0;
+  for (const slot of ['head', 'body', 'feet', 'ride']) t += inSlot(slot)[0] ?? 0;
   const cap = handCapacity(s, p);
   const ones = inSlot('hand1');
   const sum = (n: number) => ones.slice(0, n).reduce((x, y) => x + y, 0);
@@ -137,7 +169,7 @@ function offerTrade(s: GameState, pid: number): Action | null {
 /** Powers to give up for a better one in hand that does not fit under our Rank. */
 function makeRoom(s: GameState, p: PlayerState): number | null {
   const rank = (u: number) => def(s, u).rank ?? 0;
-  const worth = (u: number) => itemBonus(s, u) + (def(s, u).fleeBonus ?? 0) * 0.35 + (def(s, u).vsTagBonus?.bonus ?? 0) * 0.35;
+  const worth = (u: number) => powerWorth(s, p, u);
   const used = p.powers.reduce((t, u) => t + rank(u), 0);
   for (const uid of p.hand) {
     if (def(s, uid).kind !== 'power') continue;
@@ -249,17 +281,20 @@ export const heuristicBot: Bot = (s, pid) => {
     .filter((a) => a.t === 'passSpotlight')
     .sort((x, y) => s.players[(y as { target: number }).target].rank - s.players[(x as { target: number }).target].rank)[0];
   if (pass) return pass;
-  const unit = find((a) => a.t === 'playUnit' && p.unit === null);
+  const unit = find((a) => a.t === 'playUnit' && (p.unit === null || (p.teamUp !== null && p.unit2 === null)));
   if (unit) return unit;
+  const teamUp = find((a) => a.t === 'playTeamUp');
+  if (teamUp) return teamUp;
   const power = acts
     .filter((a) => a.t === 'playPower')
-    .sort((x, y) => itemBonus(s, (y as { uid: number }).uid) - itemBonus(s, (x as { uid: number }).uid))[0];
+    .sort((x, y) => powerWorth(s, p, (y as { uid: number }).uid) - powerWorth(s, p, (x as { uid: number }).uid))[0];
   if (power) return power;
   const old = makeRoom(s, p);
   if (old !== null) return { t: 'drop', p: pid, uid: old };
-  const ally = acts.find(
-    (a) => a.t === 'playAlly' && (p.ally === null || itemBonus(s, a.uid) > itemBonus(s, p.ally) + 0),
-  );
+  const ally = acts
+    .filter((a): a is Extract<Action, { t: 'playAlly' }> => a.t === 'playAlly')
+    .sort((x, y) => allyWorth(s, p, y.uid) - allyWorth(s, p, x.uid))
+    .find((a) => p.ally === null || allyWorth(s, p, a.uid) > allyWorth(s, p, p.ally) + 0.25);
   if (ally) return ally;
   const item = find((a) => a.t === 'playItem');
   if (item) return item;
@@ -281,7 +316,10 @@ export const heuristicBot: Bot = (s, pid) => {
   }
   const sell = find((a) => a.t === 'sell');
   if (sell && p.rank <= 8) return sell;
-  const lvl = find((a) => a.t === 'levelUp' && a.target === pid);
+  // steal from whoever is ahead; with a pick from the discards, take the best card
+  const lvl = acts
+    .filter((a): a is Extract<Action, { t: 'levelUp' }> => a.t === 'levelUp' && (a.target === pid || !!def(s, a.uid).stealRank))
+    .sort((x, y) => s.players[y.target].rank - s.players[x.target].rank || (y.fetch === undefined ? 0 : fetchWorth(s, p, y.fetch)) - (x.fetch === undefined ? 0 : fetchWorth(s, p, x.fetch)))[0];
   if (lvl) return lvl;
   const leader = s.players
     .filter((o) => o.id !== pid && !o.ko)

@@ -1,8 +1,8 @@
-import { DISTRICT_INFO, combatTreasures, def, heroTotal, notorietyBonus, spotlightHolder, labHardened, surgeReady, villainTotal } from '../rules/engine';
+import { DISTRICT_INFO, combatTreasures, def, handLimitFor, heroTotal, notorietyBonus, spotlightHolder, jinxMod, labHardened, surgeReady, unitCard, unitCards, villainAbility, villainTotal } from '../rules/engine';
 import { ORIGINS } from '../rules/origins';
 import type { Action, GameEvent, GameState } from '../rules/types';
-import { cardBack, cardFace, cardFaceUrl, cardPicture, kindLabel } from '../view/cardArt';
-import { HERO_BY_ID, HEROES, heroUrl, type HeroLook, type HeroPick } from '../view/heroes';
+import { cardBack, cardFace, cardFaceUrl, cardPicture, closeUp, heroBoard, kindLabel, wantArt } from '../view/cardArt';
+import { HERO_BY_ID, HEROES, heroKey, heroUrl, type HeroLook, type HeroPick } from '../view/heroes';
 import { actionHandCard, actionLabel } from './actionText';
 import { Deal, dealKinds, type DealKind } from './Deal';
 
@@ -201,8 +201,8 @@ export class Hud {
         ${prologueHtml()}
         </div>
         <div class="title-pick">
-        <figure class="hero-splash"><img id="hero-splash" alt="" /></figure>
-        <div class="license" id="hero-license" aria-live="polite"></div>
+        <button type="button" id="hero-board" title="Turn the board over"></button>
+        <div id="hero-license" aria-live="polite"></div>
         <div class="hero-pick" role="radiogroup" aria-label="Hero candidate">${HEROES.map(
           (h) => `<button type="button" role="radio" data-hero="${h.id}" title="${esc(h.blurb)}">
             <img alt="" src="${heroUrl({ id: h.id, look: this.heroPick.look })}" /><b>${h.letter}</b><small>${esc(h.title)}</small></button>`,
@@ -235,25 +235,33 @@ export class Hud {
     mark();
     const heroBtns = this.modal.querySelectorAll<HTMLButtonElement>('[data-hero]');
     const lookBtns = this.modal.querySelectorAll<HTMLButtonElement>('[data-look]');
+    let shown: HeroPick | null = null;
     const markHero = () => {
       heroBtns.forEach((b) => {
         b.setAttribute('aria-checked', String(b.dataset.hero === this.heroPick.id));
         b.querySelector('img')!.src = heroUrl({ id: b.dataset.hero as HeroPick['id'], look: this.heroPick.look });
       });
       lookBtns.forEach((b) => b.setAttribute('aria-checked', String(b.dataset.look === this.heroPick.look)));
-      const splash = $('#hero-splash') as HTMLImageElement;
-      splash.src = heroUrl(this.heroPick);
-      splash.classList.remove('in');
-      void splash.offsetWidth; // restart the slide-in
-      splash.classList.add('in');
       const h = HERO_BY_ID[this.heroPick.id];
       const o = ORIGINS[this.heroPick.id];
-      $('#hero-license').innerHTML = `<span class="lic-tag">HOC Hero License · Candidate ${h.letter}</span>
-        <b>${esc(h.title)}</b><em>${esc(h.blurb)}</em>
-        <p><strong>${esc(o.ability)}:</strong> ${esc(o.text)}</p>`;
+      const sex = this.heroPick.look === 'm' ? 'Male' : 'Female';
+      $('#hero-license').textContent = `Candidate ${h.letter}, ${h.title}, ${sex}. ${h.blurb} ${o.ability}: ${o.text}`;
+      const board = $('#hero-board');
+      board.setAttribute('aria-label', `${h.title}, ${sex.toLowerCase()} side. Turn the board over`);
+      const pick = this.heroPick;
+      const turn = shown !== null && shown.id === pick.id && shown.look !== pick.look;
+      shown = pick;
+      void wantArt([`hero:${heroKey(pick)}`]).then(async () => {
+        const move = (frames: Keyframe[], easing: string) => (this.calm || !board.animate ? Promise.resolve() : board.animate(frames, { duration: 150, easing }).finished.then(() => undefined, () => undefined));
+        if (turn) await move([{ transform: 'perspective(1200px) rotateY(0)' }, { transform: 'perspective(1200px) rotateY(90deg)' }], 'ease-in');
+        if (shown !== pick) return; // picked another meanwhile
+        board.replaceChildren(cardPicture(closeUp(() => heroBoard(pick, 'hero', 1))));
+        void move(turn ? [{ transform: 'perspective(1200px) rotateY(-90deg)' }, { transform: 'perspective(1200px) rotateY(0)' }] : [{ transform: 'scale(0.94)' }, { transform: 'none' }], 'ease-out');
+      });
     };
     heroBtns.forEach((b) => b.addEventListener('click', () => { this.heroPick = { ...this.heroPick, id: b.dataset.hero as HeroPick['id'] }; markHero(); }));
     lookBtns.forEach((b) => b.addEventListener('click', () => { this.heroPick = { ...this.heroPick, look: b.dataset.look as HeroLook }; markHero(); }));
+    $('#hero-board').addEventListener('click', () => { this.heroPick = { ...this.heroPick, look: this.heroPick.look === 'm' ? 'f' : 'm' }; markHero(); });
     markHero();
     this.wirePrologue();
     $('#settings-btn').addEventListener('click', () => this.cb.onMenu());
@@ -353,7 +361,7 @@ export class Hud {
         <ul>
           <li><b>Final Showdown:</b> reach Rank 10 by winning a fight, then beat Colonel Rift on your next turn.</li>
           <li><b>Hero ID:</b> each candidate on the title screen has one ability of their own.</li>
-          <li><b>Allies and units:</b> one of each can stand with you.</li>
+          <li><b>Allies and units:</b> one of each can stand with you. A Team-Up card makes room for a second, different unit.</li>
           <li><b>Sell gear:</b> 1000 gold of cards buys 1 Rank.</li>
           <li><b>Secret Identity:</b> weaker in a fight, but easier to escape.</li>
           <li><b>Any card:</b> hold it to read it large.</li>
@@ -402,7 +410,8 @@ export class Hud {
   private showPeek(s: GameState): void {
     const p = s.players[s.active];
     const ally = p.ally !== null && (def(s, p.ally).peekAlarm ?? 0) > 1 ? def(s, p.ally).name : null;
-    const unit = p.unit !== null && def(s, p.unit).unit === 'recon' ? def(s, p.unit).name : null;
+    const recon = unitCard(s, p, 'recon');
+    const unit = recon !== undefined ? def(s, recon).name : null;
     const scouts = [ally, unit].filter(Boolean).join(' and ') || 'Your team';
     const others = s.peek!.length > 2 ? 'The others go' : 'The other goes';
     this.modal.hidden = false;
@@ -575,11 +584,12 @@ export class Hud {
         if (p.id === holder) badges.push('<i class="b spot">Spotlight</i>');
         if (p.finalist) badges.push('<i class="b fin">Finalist</i>');
         if (p.ko) badges.push('<i class="b ko">KO</i>');
+        if (p.jinx.length) badges.push(`<i class="b jinx" title="${esc(p.jinx.map((u) => `${def(s, u).name}: ${def(s, u).text}`).join(' '))}">Trap</i>`);
         if (s.combat?.helper === p.id) badges.push('<i class="b help">Helping</i>');
         const hero = this.view.heroes[p.id];
         const meter = Array.from({ length: 10 }, (_, i) => `<span class="${i < p.rank ? 'on' : ''}"></span>`).join('');
         const ally = p.ally !== null ? def(s, p.ally).name : '—';
-        const unit = p.unit !== null ? def(s, p.unit).name : '—';
+        const unit = unitCards(p).map((u) => def(s, u).name).join(' + ') || '—';
         return `<div class="chip ${p.id === this.view.human ? 'me' : ''} ${p.id === s.active ? 'active' : ''} ${p.id === this.view.waitingOn ? 'thinking' : ''} ${p.id === this.openChip ? 'open' : ''}" data-player="${p.id}">
           ${hero ? `<img class="avatar ${p.side}" alt="" title="${esc(HERO_BY_ID[hero.id].title)}" src="${heroUrl(hero)}" />` : ''}
           <div class="chip-top"><b class="name">${esc(p.name)}</b><span class="rank">R<em>${p.rank}</em></span></div>
@@ -605,12 +615,12 @@ export class Hud {
       if (s.phase === 'main') text = s.players[me].finalist ? 'The Final Showdown awaits. Gear up, then face Colonel Rift.' : 'Your turn: gear up, then pick a district for the emergency call.';
       else if (s.phase === 'troubleOrLoot') text = 'No villain showed up. Fight one from your hand or search the area.';
       else if (s.phase === 'postTurn') text = 'Sort out your gear, then end your turn.';
-      else if (s.phase === 'combat' && s.combat!.stage === 'flee') text = 'You lost the fight. Try to escape!';
+      else if (s.phase === 'combat' && s.combat!.stage === 'flee') text = s.combat!.fleeQueue.filter((f) => f.player === me).length > 1 ? 'You lost the fight. Pick which villain to escape first.' : 'You lost the fight. Try to escape!';
       else if (s.phase === 'combat') text = s.active === me ? 'Combat! Play cards, ask for help, or continue.' : `Response window: hinder or help ${s.players[s.active].name}?`;
       else if (s.phase === 'helpRequest') text = 'Someone is asking for your help.';
       else if (s.phase === 'looting') text = `${s.players[s.loot!.from].name} is KO! Take one card from the pile.`;
       else if (s.phase === 'charity') {
-        const n = s.players[me].hand.length - s.config.handLimit;
+        const n = s.players[me].hand.length - handLimitFor(s, s.players[me]);
         const to = s.charity!.recipients.map((r) => s.players[r].name);
         text = `Hand limit: pick ${n} card${n === 1 ? '' : 's'} to ${to.length ? `give to ${to.join(' & ')}` : 'discard'}.`;
       }
@@ -647,12 +657,18 @@ export class Hud {
     const surge = surgeReady(s) && h <= v && v - h <= s.config.surgeMargin;
     const winning = h > v || surge;
     const lab = [s.active, ...(c.helper !== null ? [c.helper] : [])].reduce((t, pid) => t + labHardened(s, pid), 0);
+    const jinxed = [s.active, ...(c.helper !== null ? [c.helper] : [])].filter((pid) => s.players[pid].jinx.length);
+    const jinx = jinxed.reduce((t, pid) => t + jinxMod(s, pid), 0);
     this.combat.className = `${c.isShowdown ? 'showdown' : ''} ${winning ? 'winning' : 'losing'}`;
     this.combat.innerHTML = `
       <div class="tug"><i style="width:${Math.round((100 * Math.max(0, h)) / Math.max(1, Math.max(0, h) + v))}%"></i></div>
       <div class="side hero"><small>${heroes}</small><div class="num"><img alt="" src="${heroUrl(this.view.heroes[s.active])}" /><strong data-testid="hero-total">${h}</strong></div></div>
       <div class="vs"><span>${winning ? 'AHEAD' : 'BEHIND'}</span><em>vs</em><small>${esc(district)}</small>${
         notorietyBonus(s) ? `<small class="notoriety" title="Villains hit harder as your Rank rises (max +${s.config.notorietyCap}).">Notoriety +${notorietyBonus(s)}</small>` : ''
+      }${
+        villainAbility(s) ? `<small class="notoriety ability" title="Added by what the villain card says.">Ability +${villainAbility(s)}</small>` : ''
+      }${
+        jinxed.length ? `<small class="notoriety" title="${esc(jinxed.flatMap((pid) => s.players[pid].jinx.map((u) => def(s, u).text)).join(' '))}">Trap −${-jinx}</small>` : ''
       }${
         surge ? `<small class="surge" title="${esc(ORIGINS.awakened.text)}">Unstable Surge wins it</small>` : ''
       }</div>
@@ -891,7 +907,28 @@ export class Hud {
       p.textContent = this.view.waitingOn === this.view.human ? 'Cannot be played right now.' : 'Wait for your turn or a response window.';
       list.append(p);
     }
+    const picks = acts.filter((a) => a.t === 'levelUp' && a.fetch !== undefined);
+    if (picks.length) {
+      const p = document.createElement('p');
+      p.className = 'fetch-hint';
+      p.textContent = 'Raise your Rank and take one of these:';
+      const row = document.createElement('div');
+      row.className = 'fetch-pile';
+      for (const a of picks) {
+        const c = def(s, (a as Extract<Action, { t: 'levelUp' }>).fetch!);
+        const b = this.button(a, s);
+        b.className = 'loot-card';
+        b.dataset.uid = String((a as Extract<Action, { t: 'levelUp' }>).fetch);
+        b.title = `${c.name}: ${c.text}`;
+        b.setAttribute('aria-label', b.textContent ?? '');
+        b.innerHTML = `<img alt="" src="${cardFaceUrl(c.id)}" draggable="false">`;
+        b.addEventListener('click', () => this.closeMenu());
+        row.append(b);
+      }
+      list.append(p, row);
+    }
     for (const a of acts) {
+      if (picks.includes(a)) continue;
       const b = this.button(a, s);
       b.addEventListener('click', () => this.closeMenu());
       list.append(b);
@@ -903,7 +940,9 @@ export class Hud {
       const mw = Math.min(300, window.innerWidth - 16);
       this.menu.style.width = `${mw}px`;
       this.menu.style.left = `${Math.max(8, Math.min(window.innerWidth - mw - 8, r.left + r.width / 2 - mw / 2))}px`;
-      this.menu.style.bottom = `${window.innerHeight - r.bottom + r.height * LIFT + 18}px`;
+      const bottom = window.innerHeight - r.bottom + r.height * LIFT + 18;
+      this.menu.style.bottom = `${bottom}px`;
+      this.menu.style.maxHeight = `${window.innerHeight - bottom - 8}px`; // a long menu scrolls instead of leaving the screen
     }
     for (const c of this.hand.children) c.classList.toggle('selected', c === el);
   }

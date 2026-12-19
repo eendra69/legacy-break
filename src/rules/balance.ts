@@ -45,6 +45,7 @@ function usedCard(a: Action): number | null {
   switch (a.t) {
     case 'playItem':
     case 'playUnit':
+    case 'playTeamUp':
     case 'playPower':
     case 'playAlly':
     case 'oneshot':

@@ -23,12 +23,12 @@ describe('Hero ID abilities', () => {
 
   it('Team Player: a sidekick who helps win draws 1 extra Arsenal card', () => {
     const s = withOrigin('sidekick', 1);
-    stackAlarm(s, 'v_penembak');
+    stackAlarm(s, 'v_fixer'); // level 3 at the harbor, 2 loot
     let st = run(s, kick, { t: 'askHelp', p: 0, target: 1, share: 1 }, { t: 'answerHelp', p: 1, accept: true }).state;
     st = passAll(st).state;
     expect(st.players[0].rank).toBe(2);
     expect(st.players[1].hand).toHaveLength(2); // 1 promised + 1 Team Player
-    expect(st.players[0].hand).toHaveLength(0);
+    expect(st.players[0].hand).toHaveLength(1);
     checkInvariants(st);
   });
 
@@ -36,14 +36,14 @@ describe('Hero ID abilities', () => {
     for (const [level, won] of [[3, true], [4, true], [5, false]] as const) {
       const s = withOrigin('awakened');
       s.players[0].rank = 2; // 2 + 1 (Hero Mode) = 3
-      stackAlarm(s, level === 3 ? 'v_penembak' : level === 4 ? 'v_drone' : 'v_driver');
+      stackAlarm(s, level === 3 ? 'v_fixer' : level === 4 ? 'v_drone' : 'v_driver');
       const st = passAll(run(s, kick).state).state;
       expect(st.players[0].rank).toBe(won ? 3 : 2);
       if (won) expect(st.log.some((l) => l.includes('Unstable Surge'))).toBe(true);
     }
     const plain = cleanGame();
     plain.players[0].rank = 2;
-    stackAlarm(plain, 'v_penembak');
+    stackAlarm(plain, 'v_fixer');
     expect(passAll(run(plain, kick).state).state.players[0].rank).toBe(2); // a tie is still a loss without it
   });
 

@@ -9,13 +9,14 @@ export type CardKind =
   | 'trap'
   | 'wandering'
   | 'unit'
+  | 'teamup'
   | 'power'
   | 'ally'
   | 'item'
   | 'oneshot'
   | 'levelup';
 
-export type Slot = 'head' | 'body' | 'feet' | 'hand1' | 'hand2' | 'none';
+export type Slot = 'head' | 'body' | 'feet' | 'hand1' | 'hand2' | 'ride' | 'none';
 export type UnitId = 'strike' | 'support' | 'recon' | 'rescue';
 export type DistrictId = 'harbor' | 'downtown' | 'ruins';
 
@@ -31,9 +32,22 @@ export type Penalty =
   | { kind: 'loseItems'; n: number }
   | { kind: 'discardHand' }
   | { kind: 'loseUnit' }
+  | { kind: 'collapse' } // unit, ally, 1 item and 1 power
   | { kind: 'loseAlly' }
   | { kind: 'forceCivilian' }
   | { kind: 'ko' };
+
+/** When a villain hits harder. "You" is always the player whose turn it is, not the helper. */
+export type VillainEdge = { mod: number } & (
+  | { when: 'wandered' } // joined through a Wandering card
+  | { when: 'alone' } // you fight without help
+  | { when: 'spotlight' } // you hold the Media Spotlight
+  | { when: 'bare'; slot: 'head' | 'feet' } // nothing equipped there
+  | { when: 'perPower' }
+  | { when: 'perHandGadget' }
+  | { when: 'perChaos' } // in this district
+  | { when: 'perGangMate'; tag: string } // each other villain in the fight with this tag
+);
 
 export interface CardDef {
   id: string;
@@ -41,6 +55,8 @@ export interface CardDef {
   kind: CardKind;
   name: string;
   text: string;
+  /** Flavour line printed on ally, equipment and level-up cards. */
+  quote?: string;
   /** Copies shuffled into the deck. 0 = kept out of the decks (boss). */
   copies: number;
   // villain
@@ -53,16 +69,29 @@ export interface CardDef {
   fleeMod?: number;
   /** Extra villain strength when the combat happens in this district. */
   districtMod?: { district: DistrictId; mod: number };
+  edge?: VillainEdge;
+  /** Extra loot for beating this villain in one district. */
+  districtLoot?: { district: DistrictId; n: number };
   badStuff?: Penalty;
   // enhancer
   enhance?: number;
   treasureMod?: number;
   // trap
   trap?: Penalty;
+  /** Trap that stays in front of its victim and weighs on their next combat, then is discarded. */
+  linger?: { mod?: number; chaosMod?: number; noRank?: boolean };
   // unit
   unit?: UnitId;
   // power
   rank?: number;
+  /** Extra strength while a villain in the fight has at least this Level (Optic Blast). */
+  vsLevelBonus?: { level: number; bonus: number };
+  /** Extra strength for combats in a district with Chaos (Elemental Control). */
+  chaosBonus?: number;
+  /** Adds the bonus of the strongest power a rival has (Power Absorption). */
+  absorbPower?: boolean;
+  /** Once per turn: lose 1 Rank fewer to bad stuff or a trap (Healing Factor). */
+  healRank?: boolean;
   // shared bonuses (power, item, ally, oneshot)
   bonus?: number;
   fleeBonus?: number;
@@ -79,7 +108,7 @@ export interface CardDef {
   autoEscapeTag?: string;
   /** Extra strength while you have an equipped item carrying this tag (Relay + drones). */
   withTagBonus?: { tag: string; bonus: number };
-  /** Extra strength for combats in one district (Undertow at the harbor). */
+  /** Extra strength for combats in one district (Undertow and the Jet Ski at the harbor). */
   districtBonus?: { district: DistrictId; bonus: number };
   /** Extra strength per equipped hand gadget, capped (Rivet tunes your gear). */
   perHandItemBonus?: { each: number; max: number };
@@ -107,10 +136,21 @@ export interface CardDef {
   blockSpotlightPass?: boolean;
   /** One extra hand gadget may be equipped (Rivet). */
   extraHandSlot?: boolean;
+  /** Extra strength while helping or being helped (Callout). */
+  teamBonus?: number;
+  /** Chaos adds nothing to villains in a fight you are in (Permafrost). */
+  calmsChaos?: boolean;
+  /** Villains' escape penalties do not touch you (Permafrost). */
+  ignoreFleePenalty?: boolean;
   /** Extra effect while you have one of these powers. */
   powerSynergy?: { powers: string[]; bonus?: number; fleeBonus?: number; ignoreEnhancerUpTo?: number };
   /** Extra strength while fighting alongside (helping or helped by) the owner of this ally. */
   bond?: { ally: string; bonus: number };
+  // level-up
+  /** Raising your own Rank while you have one of these units also takes a card of this kind from the discards. */
+  fetchWith?: { units: UnitId[]; kind: 'ally' | 'power' | 'trap' };
+  /** The Rank comes from a rival instead of from nowhere. */
+  stealRank?: boolean;
   // oneshot
   autoEscape?: boolean;
   heroesOnly?: boolean;
@@ -132,6 +172,11 @@ export interface PlayerState {
   hand: number[];
   items: TableItem[];
   unit: number | null;
+  /** Second unit, only while a Team-Up card is in play. */
+  unit2: number | null;
+  teamUp: number | null;
+  /** Lingering traps in front of this player, until their next combat ends. */
+  jinx: number[];
   powers: number[];
   ally: number | null;
   side: 'hero' | 'civilian';
@@ -148,6 +193,8 @@ export interface PlayerState {
 export interface CombatVillain {
   uid: number;
   enhancers: number[];
+  /** Joined the fight through a Wandering card. */
+  wandered?: boolean;
 }
 
 export interface FleeStep {
@@ -271,7 +318,8 @@ export interface GameState {
 export type Action =
   | { t: 'playItem'; p: number; uid: number }
   | { t: 'equip'; p: number; uid: number }
-  | { t: 'playUnit'; p: number; uid: number }
+  | { t: 'playUnit'; p: number; uid: number; replace?: number }
+  | { t: 'playTeamUp'; p: number; uid: number }
   | { t: 'playPower'; p: number; uid: number }
   | { t: 'playAlly'; p: number; uid: number }
   | { t: 'flipSide'; p: number }
@@ -283,7 +331,7 @@ export type Action =
   /** Offer table items for table items; an empty `get` is a gift. */
   | { t: 'trade'; p: number; target: number; give: number[]; get: number[] }
   | { t: 'answerTrade'; p: number; accept: boolean }
-  | { t: 'levelUp'; p: number; uid: number; target: number }
+  | { t: 'levelUp'; p: number; uid: number; target: number; fetch?: number }
   | { t: 'trap'; p: number; uid: number; target: number }
   | { t: 'kick'; p: number; district?: DistrictId }
   | { t: 'fightFromHand'; p: number; uid: number }
@@ -296,10 +344,10 @@ export type Action =
   /** `want`: what a refusal would have taken, in loot cards. */
   | { t: 'answerHelp'; p: number; accept: boolean; want?: number }
   | { t: 'pass'; p: number }
-  | { t: 'flee'; p: number; method: 'roll' | 'sacrifice' | 'bomb'; uid?: number; saveHelper?: boolean }
+  | { t: 'flee'; p: number; method: 'roll' | 'sacrifice' | 'bomb'; uid?: number; saveHelper?: boolean; villain?: number }
   | { t: 'lootPick'; p: number; uid: number }
   | { t: 'peekPick'; p: number; uid: number }
-  | { t: 'scan'; p: number; target: number }
+  | { t: 'scan'; p: number; uid: number; target: number }
   | { t: 'passSpotlight'; p: number; target: number }
   | { t: 'giveAway'; p: number; uid: number }
   | { t: 'endTurn'; p: number };

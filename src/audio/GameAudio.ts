@@ -22,6 +22,7 @@ const ACTION_CUE: Partial<Record<Action['t'], CueName>> = {
   drop: 'flip',
   trade: 'radio',
   playUnit: 'team',
+  playTeamUp: 'team',
   playPower: 'power',
   playAlly: 'team',
   flipSide: 'flip',

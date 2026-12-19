@@ -1,6 +1,7 @@
 import { CARD_BY_ID } from '../rules/cards';
 import type { CardDef, CardKind, Deck } from '../rules/types';
 import { HEROES, HERO_BY_ID, heroKey, type HeroLook, type HeroPick } from './heroes';
+import { ORIGINS } from '../rules/origins';
 
 // Procedural comic-style card faces, drawn once per card definition and shared
 // by the 3D table (CanvasTexture) and the DOM hand (data URL).
@@ -27,6 +28,7 @@ const KIND_LABEL: Record<CardKind, string> = {
   trap: 'TRAP',
   wandering: 'REINFORCEMENTS',
   unit: 'UNIT',
+  teamup: 'TEAM-UP',
   power: 'SUPERPOWER',
   ally: 'ALLY',
   item: 'EQUIPMENT',
@@ -40,6 +42,7 @@ const SLOT_LABEL: Record<string, string> = {
   feet: 'FEET',
   hand1: '1 HAND',
   hand2: '2 HANDS',
+  ride: 'VEHICLE',
   none: 'GEAR',
 };
 
@@ -50,7 +53,6 @@ export function kindLabel(d: CardDef): string {
 }
 
 function badgeValue(d: CardDef): string | null {
-  if (d.kind === 'villain') return String(d.level ?? 0);
   if (d.kind === 'enhancer') return `${(d.enhance ?? 0) > 0 ? '+' : ''}${d.enhance}`;
   if (d.bonus !== undefined && d.bonus !== 0) return `+${d.bonus}`;
   if (d.kind === 'power') return `R${d.rank}`;
@@ -288,6 +290,14 @@ function emblem(ctx: CanvasRenderingContext2D, d: CardDef, cx: number, cy: numbe
       ctx.lineWidth = 12;
       ctx.stroke();
       break;
+    case 'teamup': // two linked rings
+      ctx.lineWidth = 15;
+      for (const dx of [-28, 28]) {
+        ctx.moveTo(dx + 40, 0);
+        ctx.arc(dx, 0, 40, 0, Math.PI * 2);
+      }
+      ctx.stroke();
+      break;
     case 'wandering': // two masks
       for (const dx of [-26, 26]) {
         ctx.moveTo(dx - 34, -20);
@@ -305,11 +315,6 @@ function emblem(ctx: CanvasRenderingContext2D, d: CardDef, cx: number, cy: numbe
 }
 
 function footer(d: CardDef): string {
-  if (d.kind === 'villain') {
-    if (d.id === 'b_rift') return 'WIN = TEAM LEADER';
-    const ranks = d.ranksGranted ?? 1;
-    return `LOOT ${d.treasures ?? 0} · +${ranks} RANK${ranks > 1 ? 'S' : ''}`;
-  }
   if (d.gold) return `${d.gold} GOLD`;
   if (d.kind === 'enhancer') return `LOOT ${(d.treasureMod ?? 0) > 0 ? '+' : ''}${d.treasureMod}`;
   return '';
@@ -368,6 +373,9 @@ const ART_FOCUS: Record<string, number> = {
   a_torque: 0.34,
   a_rook: 0.36,
   a_kade: 0.3,
+  a_callout: 0.3,
+  a_murmur: 0.3,
+  a_permafrost: 0.3,
   i_topeng: 0.42,
   i_helm: 0.45,
   i_kevlar: 0.36,
@@ -389,6 +397,9 @@ const ART_FOCUS: Record<string, number> = {
   i_arc: 0.45,
   i_comms: 0.45,
   i_bike: 0.5,
+  i_van: 0.55,
+  i_jetski: 0.47,
+  i_cruiser: 0.54,
   o_overcharge: 0.5,
   o_freeze: 0.5,
   o_medkit: 0.45,
@@ -405,6 +416,14 @@ const ART_FOCUS: Record<string, number> = {
   v_sentinel: 0.3,
   v_gridlock: 0.35,
   v_magnet: 0.3,
+  v_flyer: 0.3,
+  v_blade: 0.3,
+  v_ember: 0.3,
+  v_mask: 0.3,
+  v_mind: 0.3,
+  b_rift: 0.3,
+  v_stalker: 0.3,
+  v_airwave: 0.3,
   o_decoy: 0.42,
   u_rescue: 0.42,
   u_strike: 0.5,
@@ -416,9 +435,9 @@ const ART_FOCUS: Record<string, number> = {
   e_overdrive: 0.45,
   e_bersenjata: 0.45,
   t_bocor: 0.47,
-  t_wipe: 0.42,
-  t_sabotase: 0.42,
-  t_pickpocket: 0.46,
+  t_wipe: 0.36,
+  t_sabotase: 0.36,
+  t_pickpocket: 0.4,
   t_emp: 0.34,
   t_visor: 0.41,
   t_unmask: 0.33,
@@ -437,6 +456,19 @@ const ART_FOCUS: Record<string, number> = {
   l_bus: 0.45,
   l_clip: 0.4,
   l_medal: 0.7,
+  l_steal: 0.42,
+  m_teamup: 0.5,
+  m_teamup2: 0.5,
+  t_blackout: 0.46,
+  t_faith: 0.45,
+  t_collapse: 0.42,
+  p_flight: 0.34,
+  p_senses: 0.47,
+  p_healing: 0.44,
+  p_optic: 0.43,
+  p_telepathy: 0.42,
+  p_elemental: 0.38,
+  p_absorb: 0.43,
 };
 const artImages = new Map<string, HTMLImageElement>();
 
@@ -519,94 +551,196 @@ export function heroArtLoaded(): string[] {
   return [...heroImages.keys()];
 }
 
-/** Hero ID card. The hero side is in full colour; the secret-identity side is a faded file photo. */
-export function heroFace(pick: HeroPick, side: 'hero' | 'civilian'): HTMLCanvasElement {
-  const key = `${heroKey(pick)}:${side}:${detail}`;
+export const BOARD = { w: 480, h: 360 };
+/** Centre of a Rank circle on the player board: two rows of five. */
+export function rankSpot(rank: number): { x: number; y: number } {
+  return { x: 60 + ((rank - 1) % 5) * 90, y: rank <= 5 ? 256 : 316 };
+}
+
+/**
+ * Player board: portrait, candidate, sex and ability above, the Rank track below. The hero side is in
+ * full colour; the secret-identity side is a faded file. With `rank`, a red marker lies on that circle.
+ */
+export function heroBoard(pick: HeroPick, side: 'hero' | 'civilian', rank = 0): HTMLCanvasElement {
+  const scale = detail === 2 ? 2 : 1.6;
+  const key = `board:${heroKey(pick)}:${side}:${rank}:${scale}`;
   const cached = faceCache.get(key);
   if (cached) return cached;
   const h = HERO_BY_ID[pick.id];
+  const o = ORIGINS[pick.id];
   const civ = side === 'civilian';
-  const [c, ctx] = faceCanvas();
+  const { w: W, h: H } = BOARD;
+  const c = document.createElement('canvas');
+  c.width = W * scale;
+  c.height = H * scale;
+  const ctx = c.getContext('2d')!;
+  ctx.scale(scale, scale);
   ctx.lineJoin = 'round';
-  ctx.fillStyle = PAPER;
-  ctx.fillRect(0, 0, CARD_W, CARD_H);
-  const g = ctx.createLinearGradient(0, 0, CARD_W, CARD_H);
-  g.addColorStop(0, civ ? '#8a93a3' : h.color.mid);
-  g.addColorStop(1, civ ? '#4a5568' : h.color.base);
-  ctx.fillStyle = g;
-  ctx.fillRect(10, 10, CARD_W - 20, CARD_H - 20);
-  benDay(ctx, 10, 10, CARD_W - 20, CARD_H - 20, 'rgba(16,24,40,0.16)', 8, 1.7);
-  ctx.strokeStyle = PALETTE.night;
-  ctx.lineWidth = 6;
-  ctx.strokeRect(10, 10, CARD_W - 20, CARD_H - 20);
+  const base = civ ? '#3f4a5c' : h.color.base;
+  const mid = civ ? '#8a93a3' : h.color.mid;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, W, H);
 
-  // portrait panel
-  const ax = 22, ay = 64, aw = CARD_W - 44, ah = 330;
-  const img = heroImages.get(heroKey(pick));
+  // Rank track: the hero's colour with speed lines
+  const top = 218;
   ctx.save();
   ctx.beginPath();
-  ctx.rect(ax, ay, aw, ah);
+  ctx.roundRect(8, top, W - 16, H - top - 8, [0, 0, 12, 12]);
   ctx.clip();
-  ctx.fillStyle = h.color.mid;
-  ctx.fillRect(ax, ay, aw, ah);
+  const g = ctx.createRadialGradient(W / 2, 286, 30, W / 2, 286, 280);
+  g.addColorStop(0, mid);
+  g.addColorStop(1, base);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, top, W, H);
+  ctx.fillStyle = 'rgba(8,12,32,0.28)';
+  for (let i = 0; i < 64; i++) {
+    const a = (i / 64) * Math.PI * 2, half = 0.006 + 0.004 * ((i * 7) % 4), r = 150 + ((i * 37) % 70);
+    ctx.beginPath();
+    ctx.moveTo(W / 2 + Math.cos(a) * r, 286 + Math.sin(a) * r * 0.5);
+    ctx.lineTo(W / 2 + Math.cos(a - half) * 420, 286 + Math.sin(a - half) * 420);
+    ctx.lineTo(W / 2 + Math.cos(a + half) * 420, 286 + Math.sin(a + half) * 420);
+    ctx.fill();
+  }
+  ctx.restore();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let r = 1; r <= 10; r++) {
+    const { x, y } = rankSpot(r);
+    ctx.beginPath();
+    ctx.arc(x, y, 26, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.font = `400 34px ${TITLE_FONT}`;
+    ctx.fillStyle = base;
+    ctx.fillText(String(r), x - 1, y + 2);
+  }
+  if (rank) {
+    const { x, y } = rankSpot(rank);
+    const gem = ctx.createRadialGradient(x - 8, y - 10, 3, x, y, 32);
+    gem.addColorStop(0, 'rgba(255,170,140,0.6)');
+    gem.addColorStop(0.6, 'rgba(255,70,40,0.6)');
+    gem.addColorStop(1, 'rgba(170,16,10,0.85)');
+    ctx.beginPath();
+    ctx.arc(x, y, 31, 0, Math.PI * 2);
+    ctx.fillStyle = gem;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(120,6,6,0.9)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = PALETTE.night; // the number shows through the marker
+    ctx.fillText(String(rank), x - 1, y + 2);
+  }
+
+  // portrait with a slanted right edge
+  const img = heroImages.get(heroKey(pick));
+  const photo = () => {
+    ctx.beginPath();
+    ctx.moveTo(8, 20);
+    ctx.arcTo(8, 8, 20, 8, 12);
+    ctx.lineTo(206, 8);
+    ctx.lineTo(206, 176);
+    ctx.lineTo(168, top);
+    ctx.lineTo(8, top);
+    ctx.closePath();
+  };
+  ctx.save();
+  photo();
+  ctx.clip();
+  ctx.fillStyle = mid;
+  ctx.fillRect(0, 0, 210, top);
   if (img) {
     if (civ) ctx.filter = 'grayscale(1) sepia(0.35) contrast(1.05) brightness(1.05)';
-    drawArt(ctx, img, h.focus, ax, ay, aw, ah);
+    const sw = img.naturalWidth * 0.62;
+    ctx.drawImage(img, img.naturalWidth * 0.19, img.naturalHeight * 0.055, sw, (sw * (top - 8)) / 198, 8, 8, 198, top - 8);
     ctx.filter = 'none';
   }
   if (civ) {
-    // CLASSIFIED stamp across the file photo
-    ctx.translate(ax + aw / 2, ay + ah * 0.62);
-    ctx.rotate(-0.22);
-    ctx.font = `400 46px ${TITLE_FONT}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const sw = ctx.measureText('CLASSIFIED').width + 30;
-    ctx.strokeStyle = '#e8283c';
-    ctx.lineWidth = 6;
-    ctx.strokeRect(-sw / 2, -32, sw, 64);
-    ctx.fillStyle = '#e8283c';
-    ctx.fillText('CLASSIFIED', 0, 3);
+    ctx.translate(104, 168);
+    ctx.rotate(-0.2);
+    ctx.font = `400 30px ${TITLE_FONT}`;
+    ctx.strokeStyle = ctx.fillStyle = '#e8283c';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(-76, -20, 152, 40);
+    ctx.fillText('CLASSIFIED', 0, 2);
   }
   ctx.restore();
   ctx.strokeStyle = PALETTE.night;
-  ctx.lineWidth = 5;
-  ctx.strokeRect(ax, ay, aw, ah);
-
-  // header: candidate letter and card type
-  fitFont(ctx, `CANDIDATE ${h.letter}`, CARD_W - 150, 40, 400, TITLE_FONT);
-  ctx.textBaseline = 'alphabetic';
-  inkText(ctx, `CANDIDATE ${h.letter}`, 22, 52, '#ffffff', 8, 4);
-  ctx.save();
-  ctx.font = `700 italic 14px ${BODY_FONT}`;
-  const tag = 'HERO ID CARD';
-  const tw = ctx.measureText(tag).width + 18;
-  ctx.translate(CARD_W - 22 - tw, 22);
-  ctx.rotate(0.03);
-  ctx.fillStyle = CAPTION;
-  ctx.fillRect(0, 0, tw, 24);
-  ctx.strokeStyle = PALETTE.night;
   ctx.lineWidth = 3;
-  ctx.strokeRect(0, 0, tw, 24);
-  ctx.fillStyle = PALETTE.night;
+  photo();
+  ctx.stroke();
+  // HOC seal
+  const seal = (r: number, color: string) => {
+    ctx.beginPath();
+    ctx.arc(36, 188, r, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+  };
+  seal(25, '#ffffff');
+  seal(23, PALETTE.night);
+  seal(20, civ ? '#8a93a3' : PALETTE.gold);
+  seal(18, PALETTE.night);
+  ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(tag, 9, 13);
-  ctx.restore();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `400 16px ${TITLE_FONT}`;
+  ctx.fillText('HOC', 35, 192);
+  ctx.font = `700 11px ${BODY_FONT}`;
+  ctx.fillText('★', 36, 178);
 
-  // caption: candidate title and the side's rule
-  const tx = 22, ty = 404, tw2 = CARD_W - 44, th = 78;
-  ctx.fillStyle = PAPER;
-  ctx.fillRect(tx, ty, tw2, th);
-  ctx.strokeStyle = PALETTE.night;
-  ctx.lineWidth = 4;
-  ctx.strokeRect(tx, ty, tw2, th);
+  // file data
+  const x = 218, w = W - x - 16;
+  ctx.fillStyle = '#e9edf4';
+  ctx.fillRect(208, 8, W - 216, 178);
   ctx.fillStyle = PALETTE.night;
+  ctx.fillRect(x, 16, w - 24, 34);
+  ctx.textAlign = 'center';
+  fitFont(ctx, h.title.toUpperCase(), w - 40, 27, 400, TITLE_FONT);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(h.title.toUpperCase(), x + (w - 24) / 2, 34);
+  ctx.fillStyle = PALETTE.night;
+  for (let i = 0, y = 16; y < 58; i++) {
+    const bar = [2, 1, 3, 1, 2, 2, 1][i % 7]; // barcode down the edge
+    ctx.fillRect(W - 32, y, 14, bar);
+    y += bar + 2;
+  }
+  ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  fitFont(ctx, h.title.toUpperCase(), tw2 - 24, 26, 400, TITLE_FONT);
-  ctx.fillText(h.title.toUpperCase(), tx + 12, ty + 9);
-  ctx.font = `700 15px ${BODY_FONT}`;
-  ctx.fillStyle = civ ? '#4a5568' : h.color.base;
-  ctx.fillText(civ ? 'SECRET IDENTITY · +1 ESCAPE, -1 COMBAT' : 'HERO MODE · +1 COMBAT', tx + 12, ty + 46);
+  const field = (label: string, value: string, fx: number, fy: number) => {
+    ctx.font = `700 12px ${BODY_FONT}`;
+    ctx.fillStyle = '#6a7488';
+    ctx.fillText(label, fx, fy);
+    ctx.font = `700 17px ${BODY_FONT}`;
+    ctx.fillStyle = PALETTE.night;
+    ctx.fillText(value, fx, fy + 14);
+  };
+  field('Classification:', `CANDIDATE ${h.letter}`, x, 60);
+  field('Sex:', pick.look === 'm' ? 'MALE' : 'FEMALE', x + 150, 60);
+  ctx.font = `700 12px ${BODY_FONT}`;
+  ctx.fillStyle = '#6a7488';
+  ctx.fillText('Special ability:', x, 98);
+  fitFont(ctx, o.ability.toUpperCase(), w, 22, 400, TITLE_FONT);
+  ctx.fillStyle = civ ? '#3f4a5c' : base;
+  ctx.fillText(o.ability.toUpperCase(), x, 112);
+  const text = fitLines(ctx, o.text, w, 15, 3);
+  ctx.font = text.font;
+  ctx.fillStyle = PALETTE.night;
+  text.lines.forEach((l, i) => ctx.fillText(l, x, 136 + i * text.step));
+
+  // strip between the file and the track
+  ctx.beginPath();
+  ctx.moveTo(203, 184);
+  ctx.lineTo(W - 8, 184);
+  ctx.lineTo(W - 8, top + 1);
+  ctx.lineTo(172, top + 1);
+  ctx.closePath();
+  ctx.fillStyle = PALETTE.night;
+  ctx.fill();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const strip = civ ? 'SECRET IDENTITY · +1 ESCAPE, -1 COMBAT' : 'HERO RANK · HERO MODE +1 COMBAT';
+  fitFont(ctx, strip, 250, 21, 400, TITLE_FONT);
+  ctx.fillStyle = civ ? '#ffffff' : PALETTE.gold;
+  ctx.fillText(strip, 330, 202);
   faceCache.set(key, c);
   return c;
 }
@@ -635,9 +769,18 @@ export function cardFace(defId: string): HTMLCanvasElement {
     faceCache.set(key, uc);
     return uc;
   }
+  if (d.kind === 'villain') {
+    const vc = villainFace(d);
+    faceCache.set(key, vc);
+    return vc;
+  }
+  if (d.kind === 'ally' || d.kind === 'item' || d.kind === 'oneshot' || d.kind === 'levelup' || d.kind === 'power' || d.kind === 'teamup' || d.kind === 'trap' || d.kind === 'wandering') {
+    const draw = d.kind === 'oneshot' ? oneShotFace : d.kind === 'levelup' ? rankUpFace : d.kind === 'power' ? powerFace : d.kind === 'teamup' ? teamUpFace : d.kind === 'trap' ? trapFace : d.kind === 'wandering' ? backupFace : gearFace;
+    const ac = draw(d);
+    faceCache.set(key, ac);
+    return ac;
+  }
   const pal = PALETTE[d.deck];
-  const boss = d.id === 'b_rift';
-  const body = boss ? { mid: '#8f3ae0', base: '#3a0f7a' } : pal;
   const [c, ctx] = faceCanvas();
   ctx.lineJoin = 'round';
 
@@ -645,8 +788,8 @@ export function cardFace(defId: string): HTMLCanvasElement {
   ctx.fillStyle = PAPER;
   ctx.fillRect(0, 0, CARD_W, CARD_H);
   const g = ctx.createLinearGradient(0, 0, CARD_W, CARD_H);
-  g.addColorStop(0, body.mid);
-  g.addColorStop(1, body.base);
+  g.addColorStop(0, pal.mid);
+  g.addColorStop(1, pal.base);
   ctx.fillStyle = g;
   ctx.fillRect(10, 10, CARD_W - 20, CARD_H - 20);
   benDay(ctx, 10, 10, CARD_W - 20, CARD_H - 20, 'rgba(16,24,40,0.16)', 8, 1.7);
@@ -664,9 +807,9 @@ export function cardFace(defId: string): HTMLCanvasElement {
   ctx.lineTo(ax, ay + ah);
   ctx.closePath();
   const ag = ctx.createRadialGradient(ax + aw * 0.5, ay + ah * 0.5, 8, ax + aw * 0.5, ay + ah * 0.5, aw * 0.75);
-  ag.addColorStop(0, boss ? '#ffe680' : pal.glow);
-  ag.addColorStop(0.45, boss ? '#ffb020' : PALETTE.gold);
-  ag.addColorStop(1, boss ? '#c0306a' : pal.mid);
+  ag.addColorStop(0, pal.glow);
+  ag.addColorStop(0.45, PALETTE.gold);
+  ag.addColorStop(1, pal.mid);
   ctx.fillStyle = ag;
   ctx.fill();
   ctx.clip();
@@ -684,7 +827,7 @@ export function cardFace(defId: string): HTMLCanvasElement {
     drawArt(ctx, art, ART_FOCUS[d.id], ax, ay, aw, ah);
   } else {
     benDay(ctx, ax, ay, aw, ah, 'rgba(16,24,40,0.14)', 9, 2.2);
-    emblem(ctx, d, ax + aw / 2, ay + ah / 2 + 10, 1.3, boss ? '#3a0f7a' : pal.base);
+    emblem(ctx, d, ax + aw / 2, ay + ah / 2 + 10, 1.3, pal.base);
   }
   ctx.restore();
   ctx.beginPath();
@@ -707,14 +850,14 @@ export function cardFace(defId: string): HTMLCanvasElement {
   // value badge: jagged "POW" burst
   if (badge) {
     const bx = CARD_W - 56, by = 54;
-    burst(ctx, bx, by, 46, 30, 14, d.kind === 'villain' ? '#ffffff' : PALETTE.gold);
+    burst(ctx, bx, by, 46, 30, 14, PALETTE.gold);
     ctx.save();
     ctx.translate(bx, by + 2);
     ctx.rotate(-0.12);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     fitFont(ctx, badge, 50, 40, 400, TITLE_FONT);
-    ctx.fillStyle = d.kind === 'villain' ? '#e8283c' : PALETTE.night;
+    ctx.fillStyle = PALETTE.night;
     ctx.fillText(badge, 0, 2);
     ctx.restore();
   }
@@ -759,9 +902,589 @@ export function cardFace(defId: string): HTMLCanvasElement {
   if (f) {
     fitFont(ctx, f, CARD_W - 48, 24, 400, TITLE_FONT);
     ctx.textBaseline = 'middle';
-    inkText(ctx, f, 24, CARD_H - 30, boss ? PALETTE.gold : PALETTE.gold, 5, 2);
+    inkText(ctx, f, 24, CARD_H - 30, PALETTE.gold, 5, 2);
   }
   faceCache.set(key, c);
+  return c;
+}
+
+/** Split a villain's text: what it belongs to, what it can do, and what happens if it catches you. */
+export function villainText(text: string): { tag: string; ability: string; bad: string } {
+  const [, before, bad] = /^(.*?)\s*Bad stuff:\s*(.*)$/.exec(text) ?? ['', text, ''];
+  const [, tag, ability] = /^(?:(Redline|Tech)\.\s*)?(.*)$/.exec(before!)!;
+  return { tag: tag ?? '', ability: ability!, bad: bad! };
+}
+
+interface Lines {
+  lines: string[];
+  font: string;
+  step: number;
+  h: number;
+}
+
+/** Break a text into lines at the largest size that keeps it within `max` lines. */
+function fitLines(ctx: CanvasRenderingContext2D, text: string, width: number, big: number, max: number, style = '700'): Lines {
+  for (let size = big; ; size--) {
+    const font = `${style} ${size}px ${BODY_FONT}`;
+    ctx.font = font;
+    const lines: string[] = [];
+    for (const word of text.toUpperCase().replace(/ -(?=\d)/g, '\u00a0-').split(' ')) {
+      const joined = lines.length ? `${lines[lines.length - 1]} ${word}` : word;
+      if (lines.length && ctx.measureText(joined).width <= width) lines[lines.length - 1] = joined;
+      else lines.push(word);
+    }
+    if (lines.length <= max || size <= 13) return { lines, font, step: size * 1.14, h: lines.length * size * 1.14 };
+  }
+}
+
+function writeLines(ctx: CanvasRenderingContext2D, b: Lines, top: number, color: string): void {
+  ctx.font = b.font;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = color;
+  b.lines.forEach((l, i) => ctx.fillText(l, CARD_W / 2, top + (i + 0.5) * b.step));
+  ctx.textAlign = 'left';
+}
+
+function centredInk(ctx: CanvasRenderingContext2D, text: string, max: number, size: number, y: number, fill: string, outline: number, shadow: number, cx = CARD_W / 2): void {
+  fitFont(ctx, text, max, size, 400, TITLE_FONT);
+  ctx.textBaseline = 'middle';
+  inkText(ctx, text, cx - ctx.measureText(text).width / 2, y, fill, outline, shadow);
+}
+
+/** The slot an item takes, as a small picture with its name under it. */
+function slotIcon(ctx: CanvasRenderingContext2D, slot: string, cx: number, cy: number): void {
+  ctx.save();
+  ctx.fillStyle = PALETTE.night;
+  ctx.font = `400 ${slot === 'ride' ? 13 : 15}px ${TITLE_FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(SLOT_LABEL[slot], cx, cy + 20);
+  ctx.translate(cx, cy - 9);
+  ctx.strokeStyle = PALETTE.night;
+  ctx.lineCap = 'round';
+  const box = (x: number, y: number, w: number, h: number, r: number) => {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+    ctx.fill();
+  };
+  const poly = (...pts: number[]) => {
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
+    ctx.closePath();
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.fill();
+  };
+  const hand = (x: number, flip: number) => {
+    ctx.save();
+    ctx.translate(x, 0);
+    ctx.scale(flip, 1);
+    box(-9, 0, 18, 15, 5);
+    for (let i = 0; i < 4; i++) box(-9 + i * 4.7, [-11, -15, -14, -9][i], 3.9, 20, 2);
+    ctx.lineWidth = 4.6;
+    ctx.beginPath();
+    ctx.moveTo(-8, 9);
+    ctx.lineTo(-14, 1);
+    ctx.stroke();
+    ctx.restore();
+  };
+  if (slot === 'hand1') hand(2, 1);
+  else if (slot === 'hand2') {
+    ctx.scale(0.86, 0.86);
+    hand(14, 1);
+    hand(-14, -1);
+  } else if (slot === 'head') {
+    // helmet with an open visor
+    ctx.beginPath();
+    ctx.arc(0, 0, 15, Math.PI, 0);
+    ctx.lineTo(15, 13);
+    ctx.lineTo(-15, 13);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    box(-10, 0, 20, 6, 2);
+  } else if (slot === 'body') poly(-7, -13, -18, -8, -14, 1, -10, -1, -10, 13, 10, 13, 10, -1, 14, 1, 18, -8, 7, -13, 0, -8);
+  else if (slot === 'feet') poly(-9, -13, 2, -13, 2, 0, 14, 5, 14, 12, -9, 12);
+  else if (slot === 'ride') {
+    poly(-19, 6, -18, -1, -10, -3, -5, -11, 7, -11, 12, -3, 19, 0, 19, 6);
+    for (const x of [-10, 10]) {
+      ctx.beginPath();
+      ctx.arc(x, 8, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+    }
+  } else {
+    // cog
+    for (let i = 0; i < 4; i++) {
+      ctx.rotate(Math.PI / 4);
+      box(-3.5, -15, 7, 30, 1.5);
+    }
+    ctx.beginPath();
+    ctx.arc(0, 0, 10.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/** Card body with speed lines running to the middle: teal, or the purple of powers. */
+function burstBody(ctx: CanvasRenderingContext2D, round = 0, [inner, outer, line] = ['#3fd0c4', '#0b7f86', 'rgba(6,48,60,0.5)']): void {
+  const cx = CARD_W / 2, cy = CARD_H / 2;
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(10, 10, CARD_W - 20, CARD_H - 20, round);
+  ctx.clip();
+  const g = ctx.createRadialGradient(cx, cy, 60, cx, cy, 330);
+  g.addColorStop(0, inner);
+  g.addColorStop(1, outer);
+  ctx.fillStyle = g;
+  ctx.fillRect(10, 10, CARD_W - 20, CARD_H - 20);
+  ctx.fillStyle = line;
+  for (let i = 0; i < 72; i++) {
+    const a = (i / 72) * Math.PI * 2;
+    const half = 0.008 + 0.012 * ((i * 7) % 5) / 4;
+    const start = 170 + ((i * 37) % 60);
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * start, cy + Math.sin(a) * start * 1.3);
+    ctx.lineTo(cx + Math.cos(a - half) * 460, cy + Math.sin(a - half) * 460);
+    ctx.lineTo(cx + Math.cos(a + half) * 460, cy + Math.sin(a + half) * 460);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/** The price, on a gold badge at the foot of the card. */
+function goldBadge(ctx: CanvasRenderingContext2D, d: CardDef): void {
+  const cx = CARD_W / 2;
+  ctx.beginPath();
+  ctx.roundRect(cx - 50, CARD_H - 42, 100, 26, 13);
+  ctx.fillStyle = PALETTE.gold;
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = PALETTE.night;
+  ctx.stroke();
+  ctx.font = `400 20px ${TITLE_FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = PALETTE.night;
+  ctx.fillText(`${d.gold ?? 0} GOLD`, cx, CARD_H - 28);
+  ctx.textAlign = 'left';
+}
+
+/** One-shot card: tag and bonus on teal, the picture as a band across the card, the name under it, then when to play it. */
+function oneShotFace(d: CardDef): HTMLCanvasElement {
+  const [c, ctx] = faceCanvas();
+  ctx.lineJoin = 'round';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+  burstBody(ctx, 14);
+
+  const boxH = 78, boxY = CARD_H - 52 - boxH;
+  const ay = 86, ah = boxY - 58 - ay, iw = CARD_W - 20;
+  const art = artImages.get(d.id);
+  if (art) drawArt(ctx, art, ART_FOCUS[d.id], 10, ay, iw, ah);
+  else {
+    ctx.fillStyle = PALETTE.gold;
+    ctx.fillRect(10, ay, iw, ah);
+    benDay(ctx, 10, ay, iw, ah, 'rgba(16,24,40,0.14)', 9, 2.2);
+    emblem(ctx, d, CARD_W / 2, ay + ah / 2, 1.4, '#0b7f86');
+  }
+  ctx.fillStyle = PALETTE.night;
+  ctx.fillRect(10, ay - 2, iw, 3);
+  ctx.fillRect(10, ay + ah - 1, iw, 3);
+  centredInk(ctx, d.name.toUpperCase(), CARD_W - 50, 42, boxY - 28, '#ffffff', 8, 3);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(22, boxY, CARD_W - 44, boxH);
+  const w = CARD_W - 68;
+  const when = fitLines(ctx, d.autoEscape ? 'Play when you must escape.' : 'Play during any combat.', w, 19, 1);
+  const once = fitLines(ctx, 'Usable once only.', w, 17, 1, 'italic 700');
+  const top = boxY + (boxH - when.h - once.h - 8) / 2;
+  writeLines(ctx, when, top, PALETTE.night);
+  writeLines(ctx, once, top + when.h + 8, '#d0202a');
+
+  ctx.save();
+  ctx.translate(54, 48);
+  ctx.rotate(-0.16);
+  centredInk(ctx, 'ONE', 70, 27, -13, '#ffffff', 6, 2, 0);
+  centredInk(ctx, 'SHOT', 70, 27, 14, '#ffffff', 6, 2, 0);
+  ctx.restore();
+  centredInk(ctx, d.autoEscape ? 'ESCAPE!' : `+${d.bonus ?? 0} BONUS`, 230, 40, 36, PALETTE.gold, 8, 3, 218);
+  centredInk(ctx, d.autoEscape ? 'EVERY VILLAIN' : d.heroesOnly ? 'FOR THE HEROES' : 'TO EITHER SIDE', 230, 23, 66, '#ffffff', 6, 2, 218);
+  goldBadge(ctx, d);
+  return c;
+}
+
+/** Team-Up card: the painting fills it, with the name and its two uses across the foot. */
+function teamUpFace(d: CardDef): HTMLCanvasElement {
+  const [c, ctx] = faceCanvas();
+  ctx.lineJoin = 'round';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+  burstBody(ctx, 0, ['#ffb52e', '#e2531b', 'rgba(120,30,6,0.45)']);
+  const art = artImages.get(d.id);
+  if (art) drawArt(ctx, art, ART_FOCUS[d.id], 10, 10, CARD_W - 20, CARD_H - 20);
+  else emblem(ctx, d, CARD_W / 2, 190, 1.7, '#ffffff');
+  ctx.strokeStyle = '#f47b20';
+  ctx.lineWidth = 5;
+  ctx.strokeRect(12, 12, CARD_W - 24, CARD_H - 24);
+
+  const w = CARD_W - 44, h = 44, y1 = CARD_H - 22 - h * 2 - 5;
+  centredInk(ctx, `${d.name.toUpperCase()}!`, CARD_W - 40, 46, y1 - 22, PALETTE.gold, 10, 3);
+  const uses = [['WITH TWO UNITS', 'Both work. They must be different.'], ['WITH ONE UNIT', 'Ignore its drawbacks.']];
+  uses.forEach(([when, what], i) => {
+    const y = y1 + i * (h + 5);
+    ctx.fillStyle = 'rgba(255,255,255,0.88)';
+    ctx.fillRect(22, y, w, h);
+    const a = fitLines(ctx, when, w - 16, 14, 1), b = fitLines(ctx, what, w - 16, 16, 1);
+    const top = y + (h - a.h - b.h - 1) / 2;
+    writeLines(ctx, a, top, '#b8330c');
+    writeLines(ctx, b, top + a.h + 1, PALETTE.night);
+  });
+  return c;
+}
+
+/** Reinforcements card: blue burst, the headline over a wide picture, the name, then the rule. */
+function backupFace(d: CardDef): HTMLCanvasElement {
+  const [c, ctx] = faceCanvas();
+  ctx.lineJoin = 'round';
+  ctx.fillStyle = '#0d0a0c';
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+  burstBody(ctx, 16, ['#3d8bf2', '#143a9c', 'rgba(4,14,60,0.55)']);
+
+  const boxH = 112, boxY = CARD_H - 26 - boxH;
+  const x = 13, w = CARD_W - 26, y = 84, h = boxY - 30 - y;
+  const art = artImages.get(d.id);
+  if (art) drawArt(ctx, art, ART_FOCUS[d.id], x, y, w, h);
+  else {
+    ctx.fillStyle = PALETTE.gold;
+    ctx.fillRect(x, y, w, h);
+    emblem(ctx, d, CARD_W / 2, y + h / 2, 1.5, '#143a9c');
+  }
+  ctx.fillStyle = '#0d0a0c';
+  ctx.fillRect(x, y - 3, w, 5);
+  ctx.fillRect(x, y + h - 2, w, 5);
+
+  centredInk(ctx, 'REINFORCEMENTS', CARD_W - 50, 44, 38, PALETTE.gold, 10, 3);
+  centredInk(ctx, 'ANOTHER VILLAIN JOINS!', CARD_W - 60, 24, 70, '#ffffff', 6, 2);
+  centredInk(ctx, d.name.toUpperCase(), CARD_W - 50, 44, boxY - 30, '#ffffff', 10, 3);
+
+  ctx.fillStyle = PAPER;
+  ctx.fillRect(24, boxY, CARD_W - 48, boxH);
+  ctx.strokeStyle = '#0d0a0c';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(24, boxY, CARD_W - 48, boxH);
+  const rules = fitLines(ctx, d.text, CARD_W - 64, 18, 5);
+  writeLines(ctx, rules, boxY + (boxH - rules.h) / 2, PALETTE.night);
+  return c;
+}
+
+/** Trap card: black border, red burst, a slanted picture running to both edges, the name over its foot, then the effect. */
+function trapFace(d: CardDef): HTMLCanvasElement {
+  const [c, ctx] = faceCanvas();
+  ctx.lineJoin = 'round';
+  ctx.fillStyle = '#0d0a0c';
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+  burstBody(ctx, 16, ['#f0303a', '#b30f1c', 'rgba(60,2,8,0.6)']);
+
+  const boxH = 104, boxY = CARD_H - 28 - boxH;
+  const x = 13, w = CARD_W - 26, y = 62, slant = 40, h = boxY - 26 - y;
+  const panel = () => {
+    ctx.beginPath();
+    ctx.moveTo(x, y + slant);
+    ctx.lineTo(x + w, y);
+    ctx.lineTo(x + w, y + h - slant);
+    ctx.lineTo(x, y + h);
+    ctx.closePath();
+  };
+  ctx.save();
+  panel();
+  ctx.clip();
+  const art = artImages.get(d.id);
+  if (art) drawArt(ctx, art, ART_FOCUS[d.id], x, y, w, h);
+  else {
+    ctx.fillStyle = PALETTE.gold;
+    ctx.fillRect(x, y, w, h);
+    benDay(ctx, x, y, w, h, 'rgba(16,24,40,0.14)', 9, 2.2);
+    emblem(ctx, d, CARD_W / 2, y + h / 2, 1.5, '#b30f1c');
+  }
+  ctx.restore();
+  ctx.strokeStyle = '#0d0a0c';
+  ctx.lineWidth = 5;
+  panel();
+  ctx.stroke();
+
+  centredInk(ctx, 'TRAP', CARD_W - 80, 64, 46, PALETTE.gold, 11, 4);
+  centredInk(ctx, d.name.toUpperCase(), CARD_W - 50, 46, boxY - 30, '#ffffff', 10, 3);
+
+  ctx.fillStyle = PAPER;
+  ctx.fillRect(24, boxY, CARD_W - 48, boxH);
+  ctx.lineWidth = 3;
+  ctx.strokeRect(24, boxY, CARD_W - 48, boxH);
+  const rules = d.text.length > 70 ? fitLines(ctx, d.text, CARD_W - 64, 18, 4) : fitLines(ctx, d.text, CARD_W - 80, 24, 3);
+  writeLines(ctx, rules, boxY + (boxH - rules.h) / 2, PALETTE.night);
+  return c;
+}
+
+/** Power card: black border, purple body, the bonus and Power Rank on top, the picture, the name, then what else it does. */
+function powerFace(d: CardDef): HTMLCanvasElement {
+  const [c, ctx] = faceCanvas();
+  ctx.lineJoin = 'round';
+  ctx.fillStyle = '#0b0712';
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+  burstBody(ctx, 14, ['#b13fd6', '#5c1286', 'rgba(30,4,52,0.55)']);
+
+  const boxH = 84, boxY = CARD_H - 26 - boxH;
+  const ax = 20, ay = 94, aw = CARD_W - 40, ah = boxY - 58 - ay;
+  const art = artImages.get(d.id);
+  if (art) drawArt(ctx, art, ART_FOCUS[d.id], ax, ay, aw, ah);
+  else {
+    ctx.fillStyle = PALETTE.gold;
+    ctx.fillRect(ax, ay, aw, ah);
+    benDay(ctx, ax, ay, aw, ah, 'rgba(16,24,40,0.14)', 9, 2.2);
+    emblem(ctx, d, CARD_W / 2, ay + ah / 2, 1.4, '#5c1286');
+  }
+  ctx.strokeStyle = '#0b0712';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(ax, ay, aw, ah);
+
+  centredInk(ctx, `+${d.bonus ?? 0} BONUS`, CARD_W - 60, 44, 38, PALETTE.gold, 9, 3);
+  centredInk(ctx, `POWER: RANK ${d.rank}`, CARD_W - 60, 27, 73, '#ffffff', 7, 2);
+  centredInk(ctx, d.name.toUpperCase(), CARD_W - 50, 42, boxY - 28, '#ffffff', 8, 3);
+
+  ctx.fillStyle = PAPER;
+  ctx.fillRect(22, boxY, CARD_W - 44, boxH);
+  ctx.lineWidth = 3;
+  ctx.strokeRect(22, boxY, CARD_W - 44, boxH);
+  // Rank and bonus are printed above, so the box holds only the rest
+  const rules = fitLines(ctx, d.text.replace(/^Rank \d\. \+\d+[.,]\s*/, ''), CARD_W - 72, 22, 3);
+  writeLines(ctx, rules, boxY + (boxH - rules.h) / 2, PALETTE.night);
+  return c;
+}
+
+/** Level-up card: the headline over a tall picture, then the name on teal, with a box for a special condition or a quote. */
+function rankUpFace(d: CardDef): HTMLCanvasElement {
+  const [c, ctx] = faceCanvas();
+  ctx.lineJoin = 'round';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+  burstBody(ctx, 14);
+
+  const x = 22, w = CARD_W - 44;
+  const [rule, limit] = d.stealRank ? ['Choose a rival. Steal 1 Rank from them.', 'Not from Rank 1, and not to reach Rank 10.'] : [d.fetchWith ? d.text.slice(d.text.indexOf('With ')) : '', ''];
+  const main = rule ? fitLines(ctx, rule, w - 20, 18, 3) : d.quote ? fitLines(ctx, `“${d.quote}”`, w - 24, 18, 2, 'italic 400') : null;
+  const red = limit ? fitLines(ctx, limit, w - 20, 15, 2) : null;
+  const boxH = (main?.h ?? 0) + (red ? red.h + 5 : 0) + 20;
+  const boxY = CARD_H - 24 - boxH;
+
+  // the picture runs to the card's edge, with a white gap under it
+  const iw = CARD_W - 20, ah = boxY - 70;
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(10, 10, iw, ah, [14, 14, 0, 0]);
+  ctx.clip();
+  const art = artImages.get(d.id);
+  if (art) drawArt(ctx, art, ART_FOCUS[d.id], 10, 10, iw, ah);
+  else {
+    ctx.fillStyle = PALETTE.gold;
+    ctx.fillRect(10, 10, iw, ah);
+    benDay(ctx, 10, 10, iw, ah, 'rgba(16,24,40,0.14)', 9, 2.2);
+    emblem(ctx, d, CARD_W / 2, 30 + ah / 2, 1.6, '#0b7f86');
+  }
+  ctx.restore();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 10 + ah, CARD_W, 8);
+  ctx.fillStyle = PALETTE.night;
+  ctx.fillRect(10, 9 + ah, iw, 2);
+  ctx.fillRect(10, 17 + ah, iw, 2);
+
+  centredInk(ctx, d.stealRank ? 'STEAL A RANK!' : 'GO UP A RANK!', CARD_W - 50, 46, 40, PALETTE.gold, 10, 3);
+  centredInk(ctx, d.name.toUpperCase(), CARD_W - 50, 40, boxY - 25, '#ffffff', 8, 3);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(x, boxY, w, boxH);
+  if (main) writeLines(ctx, main, boxY + 10, rule ? PALETTE.night : '#39455e');
+  if (red) writeLines(ctx, red, boxY + 15 + main!.h, '#d0202a');
+  return c;
+}
+
+/** Ally and equipment cards: the bonus on top, the name over the picture, then a quote and what the card does.
+ *  An ally's picture sits in a frame; an item's fills the whole card, uncropped. */
+function gearFace(d: CardDef): HTMLCanvasElement {
+  const [c, ctx] = faceCanvas();
+  const item = d.kind === 'item';
+  ctx.lineJoin = 'round';
+  ctx.fillStyle = item ? '#ffffff' : PAPER;
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+  const ix = 10, iw = CARD_W - 20, ih = CARD_H - 20, cx = CARD_W / 2;
+
+  if (!item) burstBody(ctx);
+
+  // the text box grows with the text; the picture takes the rest
+  const x = 22, w = CARD_W - 44;
+  // the slot and the bonus are printed above, so the box holds only the rest
+  const rest = d.text.replace(/^([^+.]+\. )?\+\d+[.,]\s*/, '');
+  const rules = rest ? fitLines(ctx, rest, w - 24, item ? 20 : 18, 5) : null;
+  const quote = d.quote ? fitLines(ctx, `“${d.quote}”`, w - 24, 16, 2, 'italic 400') : null;
+  const boxH = (rules?.h ?? 0) + (quote?.h ?? 0) + (rules && quote ? 6 : 0) + 20;
+  const boxY = CARD_H - (item ? 50 : 24) - boxH;
+
+  const [ax, ay, aw, ah] = item ? [ix, ix, iw, ih] : [34, 66, CARD_W - 68, boxY - 58];
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(ax, ay, aw, ah, 12);
+  ctx.clip();
+  const art = artImages.get(d.id);
+  if (art) drawArt(ctx, art, ART_FOCUS[d.id], ax, ay, aw, ah);
+  else {
+    ctx.fillStyle = PALETTE.gold;
+    ctx.fillRect(ax, ay, aw, ah);
+    benDay(ctx, ax, ay, aw, ah, 'rgba(16,24,40,0.14)', 9, 2.2);
+    emblem(ctx, d, cx, ay + ah / 2, 1.4, '#0b7f86');
+  }
+  const shade = ctx.createLinearGradient(0, boxY - 70, 0, boxY);
+  shade.addColorStop(0, 'rgba(10,14,30,0)');
+  shade.addColorStop(1, 'rgba(10,14,30,0.65)');
+  ctx.fillStyle = shade;
+  ctx.fillRect(ax, boxY - 70, aw, item ? ay + ah - boxY + 70 : 80);
+  ctx.restore();
+  ctx.beginPath();
+  ctx.roundRect(ax, ay, aw, ah, 12);
+  ctx.strokeStyle = PALETTE.night;
+  ctx.lineWidth = 4;
+  if (!item) ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(x, boxY, w, boxH);
+  if (!item) ctx.strokeRect(x, boxY, w, boxH);
+  if (quote) writeLines(ctx, quote, boxY + 10, '#39455e');
+  if (rules) writeLines(ctx, rules, boxY + 10 + (quote ? quote.h + 6 : 0), PALETTE.night);
+  centredInk(ctx, d.name.toUpperCase(), w, 44, boxY - 22, '#ffffff', 9, 3);
+
+  // round tag in the corner (ally, or the slot the item takes), bonus beside it
+  ctx.beginPath();
+  ctx.arc(44, 42, 36, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  if (item) ctx.fillRect(0, 0, 44, 42); // runs into the white border
+  ctx.lineWidth = item ? 3 : 4;
+  ctx.strokeStyle = PALETTE.night;
+  ctx.beginPath();
+  if (item) ctx.arc(44, 42, 36, -Math.PI * 0.36, Math.PI * 0.85);
+  else ctx.arc(44, 42, 36, 0, Math.PI * 2);
+  ctx.stroke();
+  if (item) slotIcon(ctx, d.slot ?? 'none', 44, 42);
+  else {
+    ctx.save();
+    ctx.translate(44, 43);
+    ctx.rotate(-0.28);
+    ctx.font = `400 26px ${TITLE_FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = PALETTE.night;
+    ctx.fillText('ALLY', 0, 0);
+    ctx.restore();
+  }
+  if (item) goldBadge(ctx, d);
+  centredInk(ctx, `+${d.bonus ?? 0} BONUS`, 220, 46, 40, PALETTE.gold, 9, 3, 212);
+  return c;
+}
+
+/** Full-art villain card: Level on top, then name, ability, bad stuff and reward, stacked up from the bottom. */
+function villainFace(d: CardDef): HTMLCanvasElement {
+  const boss = d.id === 'b_rift';
+  const [c, ctx] = faceCanvas();
+  ctx.lineJoin = 'round';
+  ctx.fillStyle = PALETTE.night;
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+  const ix = 10, iw = CARD_W - 20, ih = CARD_H - 20, cx = CARD_W / 2;
+  const art = artImages.get(d.id);
+  if (art) {
+    // the picture starts lower so the Level never covers a face; its mirrored top edge fills the gap
+    const drop = 40;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(ix, ix, iw, ih);
+    ctx.clip();
+    drawArt(ctx, art, ART_FOCUS[d.id], ix, ix + drop, iw, ih);
+    ctx.translate(0, (ix + drop) * 2);
+    ctx.scale(1, -1);
+    ctx.beginPath();
+    ctx.rect(ix, ix + drop - 1, iw, drop + 1);
+    ctx.clip();
+    drawArt(ctx, art, ART_FOCUS[d.id], ix, ix + drop, iw, ih);
+    ctx.restore();
+  } else {
+    const g = ctx.createRadialGradient(cx, 170, 8, cx, 170, 330);
+    g.addColorStop(0, '#ffe680');
+    g.addColorStop(0.45, boss ? '#ffb020' : PALETTE.gold);
+    g.addColorStop(1, boss ? '#6a1fb0' : PALETTE.alarm.mid);
+    ctx.fillStyle = g;
+    ctx.fillRect(ix, ix, iw, ih);
+    benDay(ctx, ix, ix, iw, ih, 'rgba(16,24,40,0.14)', 9, 2.2);
+    emblem(ctx, d, cx, 175, 1.5, boss ? '#3a0f7a' : PALETTE.alarm.base);
+  }
+
+  const { tag, ability, bad } = villainText(d.text);
+  const x = 22, w = CARD_W - 44;
+  // heights first: a villain with little to say shows more of the picture
+  const footY = CARD_H - 46;
+  const badText = fitLines(ctx, bad, w - 8, 20, 3);
+  const badY = footY - 6 - badText.h;
+  const headY = badY - 17;
+  const can = ability ? fitLines(ctx, ability, w - 24, 19, 3) : null;
+  const boxH = can ? can.h + 14 : 0;
+  const boxY = headY - 20 - boxH;
+  const nameY = boxY - 30;
+
+  const shade = ctx.createLinearGradient(0, nameY - 60, 0, headY - 10);
+  shade.addColorStop(0, 'rgba(10,14,30,0)');
+  shade.addColorStop(1, 'rgba(10,14,30,0.9)');
+  ctx.fillStyle = shade;
+  ctx.fillRect(ix, nameY - 60, iw, CARD_H - 10 - nameY + 60);
+  const top = ctx.createLinearGradient(0, ix, 0, 96);
+  top.addColorStop(0, 'rgba(10,14,30,0.72)');
+  top.addColorStop(1, 'rgba(10,14,30,0)');
+  ctx.fillStyle = top;
+  ctx.fillRect(ix, ix, iw, 86);
+
+  centredInk(ctx, `LEVEL ${d.level ?? 0}`, w, 54, 43, PALETTE.gold, 9, 3);
+  centredInk(ctx, d.name.toUpperCase(), w, 46, nameY, '#ffffff', 8, 3);
+  if (can) {
+    ctx.fillStyle = CAPTION;
+    ctx.fillRect(x, boxY, w, boxH);
+    ctx.strokeStyle = PALETTE.night;
+    ctx.lineWidth = 4;
+    ctx.strokeRect(x, boxY, w, boxH);
+    writeLines(ctx, can, boxY + 8, PALETTE.night);
+  }
+  centredInk(ctx, 'BAD STUFF', w, 29, headY, '#ff6a5c', 6, 2);
+  writeLines(ctx, badText, badY, '#ffffff');
+
+  // reward, and the faction some gear works against
+  const loot = boss ? 'WIN = TEAM LEADER' : `${d.treasures} LOOT`;
+  ctx.font = `400 21px ${TITLE_FONT}`;
+  const chips: [string, string][] = [[loot, PALETTE.gold], ...(tag ? [[tag.toUpperCase(), '#ffffff'] as [string, string]] : [])];
+  const widths = chips.map(([t]) => ctx.measureText(t).width + 22);
+  let at = (CARD_W - widths.reduce((a, b) => a + b, 0) - 8 * (chips.length - 1)) / 2;
+  chips.forEach(([t, fill], i) => {
+    ctx.fillStyle = fill;
+    ctx.fillRect(at, footY, widths[i], 29);
+    ctx.strokeStyle = PALETTE.night;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(at, footY, widths[i], 29);
+    ctx.fillStyle = PALETTE.night;
+    ctx.fillText(t, at + 11, footY + 16);
+    at += widths[i] + 8;
+  });
+  ctx.strokeStyle = boss ? PALETTE.gold : PALETTE.alarm.mid;
+  ctx.lineWidth = 4;
+  ctx.strokeRect(ix + 2, ix + 2, iw - 4, ih - 4);
   return c;
 }
 

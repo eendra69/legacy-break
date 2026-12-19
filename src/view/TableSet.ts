@@ -311,23 +311,21 @@ export function matGlow(w: number, d: number): HTMLCanvasElement {
   return c;
 }
 
-/** Enamel plate for the Hero Rank track: ten hex sockets. `at` gives socket centres in world units. */
-export function rankPlate(w: number, d: number, at: number[]): HTMLCanvasElement {
-  const k = 200;
-  const [c, ctx] = sheet(w * k, d * k);
-  const g = ctx.createLinearGradient(0, 0, 0, c.height);
-  g.addColorStop(0, '#1b469c');
-  g.addColorStop(1, NAVY_DEEP);
-  panel(ctx, c.width, c.height, 40, g);
-  for (const x of at) {
-    ctx.beginPath();
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2;
-      ctx.lineTo((x + w / 2) * k + Math.sin(a) * 40, c.height / 2 + Math.cos(a) * 40);
-    }
-    ctx.fillStyle = '#061333';
-    ctx.fill();
-  }
+/** Tag beside the items a player carries without using them. */
+export function idleTag(w: number, d: number): HTMLCanvasElement {
+  const [c, ctx] = sheet(w * 200, d * 200);
+  ctx.beginPath();
+  ctx.roundRect(4, 4, c.width - 8, c.height - 8, 16);
+  ctx.fillStyle = '#ffe9a8';
+  ctx.fill();
+  ctx.lineWidth = 7;
+  ctx.strokeStyle = PALETTE.night;
+  ctx.stroke();
+  ctx.fillStyle = PALETTE.night;
+  ctx.font = `400 ${c.height * 0.74}px ${TITLE_FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('NOT IN USE', c.width / 2, c.height * 0.54, c.width - 28);
   return c;
 }
 
@@ -343,18 +341,24 @@ export function districtPlate(name: string, sub: string, color: string, w: numbe
   ctx.beginPath();
   ctx.roundRect(26, 30, 16, c.height - 60, 8);
   ctx.fill();
-  const room = (sockets[0] + w / 2) * k - 60 - 62;
-  const fit = (text: string, size: number, font: (n: number) => string) => {
+  const dots = (sockets[0] + w / 2) * k - 37; // left edge of the first socket
+  ctx.font = `400 74px ${TITLE_FONT}`;
+  const label = ctx.measureText('CHAOS').width;
+  const fit = (text: string, size: number, room: number, font: (n: number) => string) => {
     ctx.font = font(size);
     while (ctx.measureText(text).width > room && size > 18) ctx.font = font(--size);
   };
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#ffffff';
-  fit(name.toUpperCase(), 84, (n) => `400 ${n}px ${TITLE_FONT}`);
+  fit(name.toUpperCase(), 84, dots - 18 - label - 26 - 62, (n) => `400 ${n}px ${TITLE_FONT}`);
   ctx.fillText(name.toUpperCase(), 62, c.height * 0.37);
   ctx.fillStyle = '#ffdf7a';
-  fit(sub, 46, (n) => `700 ${n}px ${BODY_FONT}`);
+  fit(sub, 46, dots - 23 - 62, (n) => `700 ${n}px ${BODY_FONT}`);
   ctx.fillText(sub, 62, c.height * 0.74);
+  // what the dots count; it sits beside them, above the end of a long rule line
+  ctx.font = `400 74px ${TITLE_FONT}`;
+  ctx.fillStyle = '#ffc2c9';
+  ctx.fillText('CHAOS', dots - 18 - label, c.height * 0.38);
   for (const x of sockets) {
     ctx.beginPath();
     ctx.arc((x + w / 2) * k, c.height / 2, 37, 0, Math.PI * 2);
@@ -416,30 +420,6 @@ export function arenaSheet(): HTMLCanvasElement {
   ctx.arc(0, 0, 296, 0, Math.PI * 2);
   ctx.fill();
   return c;
-}
-
-/** Hex pip whose top shows its Rank number; the last one is a star. */
-export function rankPipGeometry(): THREE.BufferGeometry {
-  const g = new THREE.CylinderGeometry(0.165, 0.185, 0.1, 6);
-  const uv = g.getAttribute('uv') as THREE.BufferAttribute;
-  const nor = g.getAttribute('normal');
-  for (let i = 0; i < uv.count; i++) {
-    if (nor.getY(i) > 0.9) uv.setXY(i, uv.getY(i), 1 - uv.getX(i));
-    else uv.setXY(i, 0.04, 0.5);
-  }
-  return g;
-}
-
-export function rankPipTexture(rank: number): THREE.CanvasTexture {
-  const [c, ctx] = sheet(96, 96);
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, 96, 96);
-  ctx.fillStyle = PALETTE.night;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.font = `400 ${rank === 10 ? 64 : 62}px ${TITLE_FONT}`;
-  ctx.fillText(rank === 10 ? '★' : String(rank), 48, 52);
-  return texture(c);
 }
 
 /** Thin paper lines for the sides of a deck. */

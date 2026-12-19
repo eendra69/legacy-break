@@ -59,6 +59,16 @@ test('title renders the 3D table and starting a match deals a hand', async ({ pa
   await expect(page.locator('#hero-license')).toContainText('Inherited Arsenal');
   await page.locator('[data-hero=kph]').click();
   await expect(page.locator('#hero-license')).toContainText('Lab-Hardened');
+  // the player board has a male and a female side: pressing it turns it over
+  const board = page.locator('#hero-board');
+  await expect(board.locator('canvas')).toBeVisible();
+  const side = () => board.locator('canvas').evaluate((c: HTMLCanvasElement) => c.toDataURL().slice(-4000) + c.toDataURL().length);
+  const male = await side();
+  await expect(page.locator('#hero-license')).toContainText(', Male');
+  await board.click();
+  await expect(page.locator('#hero-license')).toContainText(', Female');
+  await expect(page.locator('[data-look=f]')).toHaveAttribute('aria-checked', 'true');
+  await expect.poll(side).not.toBe(male);
   await page.locator('#start-btn').click();
   await expect(page.locator('#modal')).toBeHidden();
   await expect(page.locator('.hand-card')).not.toHaveCount(0);
@@ -172,7 +182,7 @@ test('final showdown stages the Colonel Rift miniature and unmasks him', async (
   const d = await diag(page);
   expect(d.models).toContain('boss');
   expect(d.models).toContain('drone');
-  expect(d.cardArt).toHaveLength(90);
+  expect(d.cardArt).toHaveLength(117);
   expect(d.heroArt).toHaveLength(8);
   await expect(page.locator('#combat')).toContainText('Colonel Rift');
   await expect(page.locator('#combat .unmasked')).toHaveText('Augustus Kane');
@@ -335,6 +345,59 @@ test('hand cards lift without blocking buttons, and combat totals beat when they
   expect(errors).toEqual([]);
 });
 
+test('each player board shows its Rank marker, slides it to a new Rank and turns over for the secret identity', async ({ page }) => {
+  const errors = watchErrors(page);
+  await page.goto('/?seed=5');
+  await page.waitForFunction(() => !!window.__THREE_GAME_TEST_HOOKS__ && '__LB__' in window);
+  await page.evaluate(async () => {
+    const h = window.__THREE_GAME_TEST_HOOKS__!;
+    h.setBotDelay(1e6);
+    await h.setState('main');
+  });
+  // where a marker lies on its board, as column and row
+  const read = () =>
+    page.evaluate(() => {
+      const { game, table } = (window as any).__LB__; // eslint-disable-line
+      return game.state.players.map((_: unknown, i: number) => {
+        const b = table.boards[table.seatOf[i]];
+        const w = b.mesh.geometry.boundingBox ?? (b.mesh.geometry.computeBoundingBox(), b.mesh.geometry.boundingBox);
+        const u = (b.marker.position.x - b.mesh.position.x) / (w.max.x - w.min.x) + 0.5;
+        const v = (b.marker.position.z - b.mesh.position.z) / (w.max.z - w.min.z) + 0.5;
+        return { on: b.marker.visible, rank: Math.round((u * 480 - 60) / 90) + 1 + (v > 0.8 ? 5 : 0), over: Math.abs(b.mesh.rotation.x) > 3 };
+      });
+    });
+  await page.evaluate(() => {
+    const { game, table } = (window as any).__LB__; // eslint-disable-line
+    [1, 5, 6, 10].forEach((r, i) => (game.state.players[i].rank = r));
+    game.state.players.forEach((p: { side: string }, i: number) => (p.side = i === 1 ? 'civilian' : 'hero'));
+    table.sync(game.state, null);
+    table.settle(game.camera);
+  });
+  // upright phones have no room for the boards of the two rivals in the back row
+  const tall = (await page.locator('body').getAttribute('data-layout')) === 'portrait';
+  expect(await read()).toEqual([1, 5, 6, 10].map((rank, i) => ({ on: !(tall && i % 2 === 1), rank, over: i === 1 })));
+  await page.evaluate(() => {
+    const { game, table } = (window as any).__LB__; // eslint-disable-line
+    game.state.players[0].rank = 9;
+    game.state.players[0].side = 'civilian';
+    table.sync(game.state, null);
+  });
+  await expect.poll(async () => (await read())[0], { timeout: 10000 }).toEqual({ on: true, rank: 9, over: true });
+  // holding the board opens it large
+  const at = await page.evaluate(() => {
+    const { game, table } = (window as any).__LB__; // eslint-disable-line
+    const p = table.boards[0].mesh.position.clone().project(game.camera);
+    return { x: ((p.x + 1) / 2) * innerWidth, y: ((1 - p.y) / 2) * innerHeight };
+  });
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await expect(page.locator('#card-peek')).toHaveClass(/show/);
+  const big = (await page.locator('#card-peek canvas').boundingBox())!;
+  expect(big.width / big.height).toBeCloseTo(4 / 3, 1);
+  await page.mouse.up();
+  expect(errors).toEqual([]);
+});
+
 test('holding a card shows it large, on the hand, the table and the loot window, without playing it', async ({ page }) => {
   const errors = watchErrors(page);
   await page.goto('/?seed=5');
@@ -406,7 +469,7 @@ test('holding a card shows it large, on the hand, the table and the loot window,
 
 test('pause menu freezes the match, saves settings, and can restart or quit', async ({ page }) => {
   const errors = watchErrors(page);
-  await page.goto('/?seed=5');
+  await page.goto('/?seed=2'); // a rival takes the first turn
   await expect(page.locator('#start-btn')).toBeInViewport({ ratio: 1 }); // no scrolling needed to start
   await page.locator('#settings-btn').click();
   await expect(page.locator('#menu')).toContainText('Settings');
@@ -675,12 +738,34 @@ test.describe('deals', () => {
     while (await page.locator('#modal [data-k=mine][aria-pressed=true]').count()) await page.locator('#modal [data-k=mine][aria-pressed=true]').first().click();
     await expect(go).toBeDisabled();
     await pick(page, 'mine', 'Prototype Exo-Armor').click();
-    await pick(page, 'mine', 'Ion Rifle').click();
+    await pick(page, 'mine', 'Ion Rifle').filter({ hasText: 'in use' }).click(); // another may be in hand
     await go.click();
     s = await players(page);
     expect(s.players[0].rank).toBe(4);
     expect(s.players[0].items).toHaveLength(1);
     expect(errors).toEqual([]);
+  });
+
+  test('carried items wait in one upright pile under a tag, which goes when they are put to use', async ({ page }) => {
+    await start(page);
+    const look = () =>
+      page.evaluate(() => {
+        const { game, table } = (window as any).__LB__; // eslint-disable-line
+        table.settle(game.camera);
+        const yaw = (uid: number) => Math.abs(table.cards.get(uid).rotation.y);
+        return { tags: table.idleTags.map((t: { visible: boolean }) => t.visible), turned: game.state.players[0].items.some((i: { uid: number }) => yaw(i.uid) > 0.01) };
+      });
+    expect(await look()).toEqual({ tags: [true, false, false, false], turned: false });
+    await page.locator('#actions [data-deal=gear]').click();
+    await pick(page, 'wear', 'Kevlar Suit').click(); // armor off, then both suits are spare
+    await pick(page, 'wear', 'Prototype Exo-Armor').click();
+    expect((await look()).tags[0]).toBe(true);
+    await page.keyboard.press('Escape');
+    await page.locator('#actions [data-deal=trade]').click();
+    await pick(page, 'mine', 'Kevlar Suit').click();
+    await page.locator('#modal [data-k=go]').click();
+    await expect(page.locator('#notice')).toHaveText('Kaito takes the deal.');
+    expect((await look()).tags).toEqual([false, false, false, false]);
   });
 
   test('a rival names a price for help and takes it', async ({ page }) => {

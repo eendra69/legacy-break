@@ -1,4 +1,4 @@
-import { MAX_TRADES, combatTreasures, def, heroTotal, saleRanks, sellable, villainTotal } from '../rules/engine';
+import { MAX_TRADES, combatTreasures, def, heroTotal, saleRanks, sellable, unitCards, villainTotal } from '../rules/engine';
 import type { Action, GameState } from '../rules/types';
 import { cardFaceUrl } from '../view/cardArt';
 
@@ -13,7 +13,7 @@ export interface DealView {
 }
 
 const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
-const SLOT: Record<string, string> = { head: 'head', body: 'body', feet: 'feet', hand1: '1 hand', hand2: '2 hands' };
+const SLOT: Record<string, string> = { head: 'head', body: 'body', feet: 'feet', hand1: '1 hand', hand2: '2 hands', ride: 'vehicle' };
 const many = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /** What an item does, in a few words, for the line under its picture. */
@@ -173,12 +173,12 @@ export class Deal {
     const p = s.players[me];
     const can = (t: Action['t'], uid: number) => this.view!.legal.some((a) => a.t === t && 'uid' in a && a.uid === uid);
     const items = p.items.filter((i) => can(i.equipped ? 'unequip' : 'equip', i.uid));
-    const team = [...p.powers, ...(p.unit === null ? [] : [p.unit])].filter((u) => can('drop', u));
+    const team = [...p.powers, ...unitCards(p)].filter((u) => can('drop', u));
     return `
       <p class="kicker">Your table</p>
       <h2 id="deal-title">Sort your gear</h2>
       <div class="deal-cols">${this.cards('Items', items.map((i) => this.card(s, i.uid, 'wear', i.equipped ? 'In use: put away' : 'Not in use: equip', i.equipped)), 'No items on your table.')}
-      ${team.length ? this.cards('Powers and unit', team.map((u) => this.card(s, u, 'drop', this.armed === u ? 'Sure? Press again' : 'Give up')), '') : ''}</div>
+      ${team.length ? this.cards('Powers and units', team.map((u) => this.card(s, u, 'drop', this.armed === u ? 'Sure? Press again' : 'Give up')), '') : ''}</div>
       <div class="row"><button type="button" class="primary" data-k="close" data-default>Done</button></div>`;
   }
 
