@@ -33,10 +33,29 @@ test('title renders the 3D table and starting a match deals a hand', async ({ pa
   await page.goto('/?seed=7');
   await page.waitForFunction(() => (window.__THREE_GAME_DIAGNOSTICS__?.frame ?? 0) > 10);
   expect(await canvasIsNonBlank(page)).toMatchObject({ ok: true });
-  const prologue = page.locator('.prologue-page:not([hidden])');
-  await expect(prologue).toContainText('Halcyon City');
-  await page.locator('[data-pro=next]').click();
-  await expect(prologue).toContainText('Augustus Kane');
+  // the story crawls upward, stops on its button, and follows a drag
+  const story = page.locator('.prologue-text');
+  await expect(story).toContainText('10 Years Ago, Halcyon City');
+  await expect(story).toContainText('wants to lead the next team');
+  await expect(story).not.toContainText('Augustus Kane');
+  const top = () => story.evaluate((e) => e.getBoundingClientRect().top);
+  const first = await top();
+  await expect.poll(top).toBeLessThan(first - 5);
+  await page.locator('#prologue-pause').click();
+  const held = await top();
+  await page.waitForTimeout(300);
+  expect(Math.abs((await top()) - held)).toBeLessThan(0.5);
+  const box = (await page.locator('.prologue-view').boundingBox())!;
+  await page.mouse.move(box.x + 60, box.y + 90);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 60, box.y + 40, { steps: 4 });
+  await page.mouse.up();
+  expect(held - (await top())).toBeGreaterThan(40);
+  await page.locator('#prologue-pause').click();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(page.locator('.prologue-view')).toHaveCSS('overflow-y', 'auto');
+  expect(await page.locator('.prologue-view').evaluate((v) => v.scrollHeight > v.clientHeight)).toBe(true);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   await expect(page.locator('#hero-license')).toContainText('Inherited Arsenal');
   await page.locator('[data-hero=kph]').click();
   await expect(page.locator('#hero-license')).toContainText('Lab-Hardened');
@@ -305,6 +324,75 @@ test('hand cards lift without blocking buttons, and combat totals beat when they
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(page.locator('body')).toHaveClass(/calm/);
   expect(await beat()).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test('holding a card shows it large, on the hand, the table and the loot window, without playing it', async ({ page }) => {
+  const errors = watchErrors(page);
+  await page.goto('/?seed=5');
+  await page.waitForFunction(() => !!window.__THREE_GAME_TEST_HOOKS__ && '__LB__' in window);
+  const state = (s: 'combat' | 'looting') =>
+    page.evaluate(async (s) => {
+      const h = window.__THREE_GAME_TEST_HOOKS__!;
+      h.setBotDelay(1e6);
+      await h.setState(s);
+    }, s);
+  const peek = page.locator('#card-peek');
+  const note = peek.locator('.peek-note b');
+  await state('combat');
+
+  // hand: opens on a hold, switches when sliding, closes on release, and the release is not a click
+  const spot = async (i: number) => {
+    const b = (await page.locator('.hand-card').nth(i).boundingBox())!;
+    return [b.x + 16, b.y + b.height * 0.6] as const;
+  };
+  const label = async (i: number) => (await page.locator('.hand-card').nth(i).getAttribute('aria-label'))!.split(',')[0];
+  await page.mouse.move(...(await spot(0)));
+  await page.mouse.down();
+  await expect(peek).toHaveClass(/show/);
+  await expect(note).toHaveText(await label(0));
+  const big = (await peek.locator('canvas').boundingBox())!;
+  const view = page.viewportSize()!;
+  expect(big.width).toBeGreaterThan(Math.min(view.width, view.height) * 0.5);
+  expect(big.x).toBeGreaterThanOrEqual(0);
+  expect(big.y).toBeGreaterThanOrEqual(0);
+  expect(big.y + big.height).toBeLessThanOrEqual(view.height);
+  await page.mouse.move(...(await spot(2)));
+  await expect(note).toHaveText(await label(2));
+  await page.mouse.up();
+  await expect(peek).not.toHaveClass(/show/);
+  await expect(page.locator('#card-menu')).toBeHidden();
+  // a quick click still opens the card's menu
+  await page.locator('.hand-card').nth(0).click({ position: { x: 16, y: 60 } });
+  await expect(page.locator('#card-menu')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // table: the villain card in the arena
+  const at = await page.evaluate(() => {
+    const { game, table } = (window as any).__LB__;
+    table.settle(game.camera);
+    const uid = game.state.combat.villains[0].uid;
+    const p = table.cards.get(uid).position.clone().project(game.camera);
+    const r = document.querySelector('#game-canvas')!.getBoundingClientRect();
+    return { x: ((p.x + 1) / 2) * r.width, y: ((1 - p.y) / 2) * r.height, name: 'Static Queen' };
+  });
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await expect(note).toHaveText(at.name);
+  await expect(peek).toHaveClass(/show/);
+  await page.mouse.up();
+  await expect(peek).not.toHaveClass(/show/);
+
+  // loot window: holding only looks, the pick stays open
+  await state('looting');
+  const loot = page.locator('.loot-card').nth(1);
+  const picks = await page.locator('.loot-card').count();
+  await loot.hover();
+  await page.mouse.down();
+  await expect(peek).toHaveClass(/show/);
+  await page.mouse.up();
+  await expect(peek).not.toHaveClass(/show/);
+  await expect(page.locator('.loot-card')).toHaveCount(picks);
   expect(errors).toEqual([]);
 });
 

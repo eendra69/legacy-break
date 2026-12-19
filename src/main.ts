@@ -3,6 +3,7 @@ import '@fontsource/comic-neue/400.css';
 import '@fontsource/comic-neue/700.css';
 import '@fontsource/comic-neue/700-italic.css';
 import './styles.css';
+import './premium.css';
 import { loadCardArt } from './view/cardArt';
 import { Game } from './game/Game';
 

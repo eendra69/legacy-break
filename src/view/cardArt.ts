@@ -316,6 +316,27 @@ function footer(d: CardDef): string {
 }
 
 const faceCache = new Map<string, HTMLCanvasElement>();
+/** Canvas pixels per card unit while a face is painted: 1 on the table, 2 for the close-up. */
+let detail = 1;
+
+function faceCanvas(): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const c = document.createElement('canvas');
+  c.width = CARD_W * detail;
+  c.height = CARD_H * detail;
+  const ctx = c.getContext('2d')!;
+  ctx.scale(detail, detail);
+  return [c, ctx];
+}
+
+/** Paint a face at double detail, for reading up close. */
+export function closeUp(paint: () => HTMLCanvasElement): HTMLCanvasElement {
+  detail = 2;
+  try {
+    return paint();
+  } finally {
+    detail = 1;
+  }
+}
 
 /**
  * Painted card illustrations (public/cards/<id>.webp, portrait 480 px wide).
@@ -472,15 +493,12 @@ export function heroArtLoaded(): string[] {
 
 /** Hero ID card. The hero side is in full colour; the secret-identity side is a faded file photo. */
 export function heroFace(pick: HeroPick, side: 'hero' | 'civilian'): HTMLCanvasElement {
-  const key = `${heroKey(pick)}:${side}`;
+  const key = `${heroKey(pick)}:${side}:${detail}`;
   const cached = faceCache.get(key);
   if (cached) return cached;
   const h = HERO_BY_ID[pick.id];
   const civ = side === 'civilian';
-  const c = document.createElement('canvas');
-  c.width = CARD_W;
-  c.height = CARD_H;
-  const ctx = c.getContext('2d')!;
+  const [c, ctx] = faceCanvas();
   ctx.lineJoin = 'round';
   ctx.fillStyle = PAPER;
   ctx.fillRect(0, 0, CARD_W, CARD_H);
@@ -579,22 +597,20 @@ const backCache = new Map<Deck, HTMLCanvasElement>();
 const urlCache = new Map<string, string>();
 
 export function cardFace(defId: string): HTMLCanvasElement {
-  const cached = faceCache.get(defId);
+  const key = `${defId}:${detail}`;
+  const cached = faceCache.get(key);
   if (cached) return cached;
   const d = CARD_BY_ID[defId];
   const unitArt = d.kind === 'unit' ? artImages.get(d.id) : undefined;
   if (unitArt) {
     const uc = unitFace(d, unitArt);
-    faceCache.set(defId, uc);
+    faceCache.set(key, uc);
     return uc;
   }
   const pal = PALETTE[d.deck];
   const boss = d.id === 'b_rift';
   const body = boss ? { mid: '#8f3ae0', base: '#3a0f7a' } : pal;
-  const c = document.createElement('canvas');
-  c.width = CARD_W;
-  c.height = CARD_H;
-  const ctx = c.getContext('2d')!;
+  const [c, ctx] = faceCanvas();
   ctx.lineJoin = 'round';
 
   // newsprint border + inked body with Ben-Day dots
@@ -717,7 +733,7 @@ export function cardFace(defId: string): HTMLCanvasElement {
     ctx.textBaseline = 'middle';
     inkText(ctx, f, 24, CARD_H - 30, boss ? PALETTE.gold : PALETTE.gold, 5, 2);
   }
-  faceCache.set(defId, c);
+  faceCache.set(key, c);
   return c;
 }
 
@@ -729,10 +745,7 @@ export function unitAbilities(text: string): { base: string; name: string; effec
 
 /** Full-art unit card: painting to the edges, title on top, a unit banner and two ability boxes. */
 function unitFace(d: CardDef, art: HTMLImageElement): HTMLCanvasElement {
-  const c = document.createElement('canvas');
-  c.width = CARD_W;
-  c.height = CARD_H;
-  const ctx = c.getContext('2d')!;
+  const [c, ctx] = faceCanvas();
   ctx.lineJoin = 'round';
   ctx.fillStyle = PALETTE.night;
   ctx.fillRect(0, 0, CARD_W, CARD_H);

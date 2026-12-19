@@ -37,21 +37,31 @@ const BEAT_MS = 900;
 const RIFT_TRUE_NAME = 'Augustus Kane';
 
 const PROLOGUE: { place: string; text: string }[] = [
-  { place: 'Halcyon City', text: 'The Wardens of Halcyon (Paragon, Solara, Nocturne and Valkyr) break Commander Rime’s ice siege at the Bridge. The Neon Vigil still burns. Halcyon holds.' },
-  { place: 'Malice Corp', text: 'Behind dark screens, Augustus Kane watches the sunrise over Halcyon and smiles. “My turn,” he whispers.' },
-  { place: 'Noblemure City · 10 years ago', text: 'Someone pays the Redline Gang to kill the city’s power. The adult hero league, and the Wardens who came to help, vanish stopping the attack. The press calls it Blackout Day.' },
-  { place: 'Today', text: 'The mastermind of Blackout Day, Colonel Rift, is still out there. Only teen heroes are left, and each of them wants to lead the next team.' },
+  {
+    place: '10 Years Ago, Halcyon City',
+    text: 'Commander Rime’s ice siege froze the Halcyon Bridge, yet the city refused to fall. The Wardens of Halcyon—Paragon, Solara, Nocturne, and Valkyr—shattered the frozen blockade in a blaze of light and power. Beneath a clearing sky, the Neon Vigil still burned. Halcyon held.',
+  },
+  {
+    place: 'Malice Corp',
+    text: 'Far from the victory cheers, behind dark screens in a silent office, a nameless man watched the sunrise over Halcyon. A faint smile curved across his shadowed face. “My turn will come,” he whispered coldly.',
+  },
+  {
+    place: 'Noblemure City, A Week Ago',
+    text: 'Someone paid the Redline Gang to kill the city’s power. The adult hero league rushed in, with the Wardens arriving right behind them to help. Yet in the moment they stopped the attack, everything was swallowed whole. The lights flickered back on, but every single hero vanished without a trace. The press called it Blackout Day.',
+  },
+  {
+    place: 'Today',
+    text: 'The mastermind behind Blackout Day, Colonel Rift, is still out there. With the legends gone, only the teen heroes remain in the shadows of a grieving city. They are the last hope left—except every single one of them wants to lead the next team.',
+  },
 ];
+/** Reading pace of the prologue, in pixels per second. */
+const CRAWL = 13;
 
 function prologueHtml(): string {
   return `<section class="prologue" aria-label="Prologue">
-    <p class="prologue-tag">Prologue · Neon Vigil</p>
-    ${PROLOGUE.map((p) => `<div class="prologue-page" hidden><b>${p.place}</b><p>${p.text}</p></div>`).join('')}
-    <div class="prologue-nav">
-      <button type="button" data-pro="prev" aria-label="Previous page">‹</button>
-      <span class="prologue-dots">${PROLOGUE.map(() => '<i></i>').join('')}</span>
-      <button type="button" data-pro="next" aria-label="Next page">›</button>
-    </div>
+    <div class="prologue-head"><p class="prologue-tag">Prologue</p>
+      <button type="button" id="prologue-pause" aria-label="Pause the story" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="pause" d="M6 4h4v16H6zm8 0h4v16h-4z"/><path class="play" d="M7 4l13 8-13 8z"/></svg></button></div>
+    <div class="prologue-view" tabindex="0"><div class="prologue-text">${PROLOGUE.map((p) => `<h3>${p.place}</h3><p>${p.text}</p>`).join('')}</div></div>
   </section>`;
 }
 
@@ -89,7 +99,6 @@ export class Hud {
   private revealedCombat = -1;
   private revealTimer = 0;
   private toastTimer = 0;
-  private prologuePage = 0;
   private openCard: number | null = null;
   private openChip: number | null = null;
   private helpMenuOpen = false;
@@ -98,6 +107,12 @@ export class Hud {
   /** Last totals shown in the combat panel, and the beats still playing on them. */
   private totals: { hero: number; villain: number; winning: boolean } | null = null;
   private beats: Partial<Record<'hero' | 'villain' | 'lead', { delta: number; at: number }>> = {};
+
+  /** The card a page element stands for (hand, loot window), for the close-up. */
+  cardOf(el: Element): string | null {
+    const uid = el.closest<HTMLElement>('.hand-card, .loot-card')?.dataset.uid;
+    return uid === undefined ? null : (this.view.state?.cards[Number(uid)] ?? null);
+  }
 
   constructor(private readonly cb: HudCallbacks) {
     $('#log-toggle').addEventListener('click', () => this.logPanel.classList.toggle('open'));
@@ -164,17 +179,21 @@ export class Hud {
     this.modal.className = 'modal title';
     this.modal.innerHTML = `
       <div class="modal-card">
-        <p class="kicker">Noblemure City · 10 years after Blackout Day</p>
+        <div class="title-brand">
+        <p class="kicker">Noblemure City · One week after Blackout Day</p>
         <h1>LEGACY<span>BREAK</span></h1>
-        ${prologueHtml()}
         <p class="lede">The Hero Oversight Commission (HOC) will appoint one new Team Leader.
         Defeat supervillains, climb to Hero Rank 10, then win the Final Showdown before your rivals do.</p>
-        <p class="pick-label">Choose your candidate</p>
+        ${prologueHtml()}
+        </div>
+        <div class="title-pick">
+        <figure class="hero-splash"><img id="hero-splash" alt="" /></figure>
+        <div class="license" id="hero-license" aria-live="polite"></div>
         <div class="hero-pick" role="radiogroup" aria-label="Hero candidate">${HEROES.map(
           (h) => `<button type="button" role="radio" data-hero="${h.id}" title="${esc(h.blurb)}">
             <img alt="" src="${heroUrl({ id: h.id, look: this.heroPick.look })}" /><b>${h.letter}</b><small>${esc(h.title)}</small></button>`,
         ).join('')}</div>
-        <div class="license" id="hero-license" aria-live="polite"></div>
+        <div class="title-options">
         <div class="seg" role="radiogroup" aria-label="Hero version">
           <button type="button" data-look="m" role="radio">Male</button>
           <button type="button" data-look="f" role="radio">Female</button>
@@ -183,7 +202,8 @@ export class Hud {
           <button type="button" data-count="3" role="radio">3 players</button>
           <button type="button" data-count="4" role="radio">4 players</button>
         </div>
-        <p class="hint">You play against bots. Click a card in your hand to play it; Space = main action, Esc = pause.</p>
+        </div>
+        </div>
         <div class="title-bar">
           <button type="button" class="primary big" id="start-btn" data-default>Start Match</button>
           <button type="button" id="settings-btn">Settings</button>
@@ -206,6 +226,11 @@ export class Hud {
         b.querySelector('img')!.src = heroUrl({ id: b.dataset.hero as HeroPick['id'], look: this.heroPick.look });
       });
       lookBtns.forEach((b) => b.setAttribute('aria-checked', String(b.dataset.look === this.heroPick.look)));
+      const splash = $('#hero-splash') as HTMLImageElement;
+      splash.src = heroUrl(this.heroPick);
+      splash.classList.remove('in');
+      void splash.offsetWidth; // restart the slide-in
+      splash.classList.add('in');
       const h = HERO_BY_ID[this.heroPick.id];
       const o = ORIGINS[this.heroPick.id];
       $('#hero-license').innerHTML = `<span class="lic-tag">HOC Hero License · Candidate ${h.letter}</span>
@@ -220,19 +245,64 @@ export class Hud {
     $('#start-btn').addEventListener('click', () => this.cb.onStart(this.playerCount, this.heroPick));
   }
 
+  /** The story crawls upward in a loop (styles in premium.css). Drag or scroll it; the button stops it. */
   private wirePrologue(): void {
-    const box = this.modal.querySelector<HTMLElement>('.prologue');
-    if (!box) return;
-    const pages = box.querySelectorAll<HTMLElement>('.prologue-page');
-    const dots = box.querySelectorAll<HTMLElement>('.prologue-dots i');
-    const show = (i: number) => {
-      this.prologuePage = (i + pages.length) % pages.length;
-      pages.forEach((p, k) => (p.hidden = k !== this.prologuePage));
-      dots.forEach((d, k) => d.classList.toggle('on', k === this.prologuePage));
+    const view = this.modal.querySelector<HTMLElement>('.prologue-view')!;
+    const text = view.querySelector<HTMLElement>('.prologue-text')!;
+    const measure = () => {
+      view.style.setProperty('--view', `${view.clientHeight}px`);
+      text.style.animationDuration = `${(view.clientHeight + text.offsetHeight) / CRAWL}s`;
     };
-    box.querySelector('[data-pro="prev"]')!.addEventListener('click', () => show(this.prologuePage - 1));
-    box.querySelector('[data-pro="next"]')!.addEventListener('click', () => show(this.prologuePage + 1));
-    show(this.prologuePage);
+    const watch = new ResizeObserver(() => (view.isConnected ? measure() : watch.disconnect()));
+    watch.observe(view);
+    watch.observe(text);
+    measure();
+    // begin with the first heading already in view
+    text.style.animationDelay = `${(-0.6 * view.clientHeight) / CRAWL}s`;
+
+    const move = (px: number) => {
+      const a = text.getAnimations()[0];
+      if (!a) return; // reduced motion: the box scrolls like a normal page
+      const { duration, delay } = a.effect!.getComputedTiming();
+      const loop = Number(duration);
+      const at = Number(a.currentTime) - Number(delay) + (px / CRAWL) * 1000;
+      a.currentTime = Number(delay) + (((at % loop) + loop) % loop);
+    };
+    view.addEventListener('wheel', (e) => {
+      if (this.calm) return;
+      e.preventDefault();
+      move(e.deltaY * 0.5);
+    }, { passive: false });
+    view.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      if (!this.calm) e.preventDefault();
+      move(e.key === 'ArrowDown' ? 40 : -40);
+    });
+    let y: number | null = null;
+    view.addEventListener('pointerdown', (e) => {
+      if (this.calm) return;
+      y = e.clientY;
+      view.setPointerCapture(e.pointerId);
+      view.classList.add('held');
+    });
+    view.addEventListener('pointermove', (e) => {
+      if (y === null) return;
+      move(y - e.clientY);
+      y = e.clientY;
+    });
+    const drop = () => {
+      y = null;
+      view.classList.remove('held');
+    };
+    view.addEventListener('pointerup', drop);
+    view.addEventListener('pointercancel', drop);
+
+    const btn = $('#prologue-pause');
+    btn.addEventListener('click', () => {
+      const off = view.classList.toggle('paused');
+      btn.setAttribute('aria-pressed', String(off));
+      btn.setAttribute('aria-label', off ? 'Play the story' : 'Pause the story');
+    });
   }
 
   /** Final Showdown: Colonel Rift's mask cracks and his real name comes out. */
@@ -247,7 +317,7 @@ export class Hud {
     el.innerHTML = `
       <p class="kicker">Breaking: the mask cracks</p>
       <h2>COLONEL RIFT IS <span>${RIFT_TRUE_NAME.toUpperCase()}</span></h2>
-      <p>The former head of Malice Corp. Ten years ago he watched Halcyon hold, whispered “My turn”, and planned Blackout Day.</p>`;
+      <p>The former head of Malice Corp. Ten years ago he watched Halcyon hold, whispered “My turn will come”, and planned Blackout Day.</p>`;
     el.classList.remove('show');
     void el.offsetWidth;
     el.classList.add('show');
@@ -269,13 +339,18 @@ export class Hud {
     const ranks = [...s.players].sort((a, b) => b.rank - a.rank);
     this.modal.innerHTML = `
       <div class="modal-card">
+        <div class="result">
+        <figure class="hero-splash"><img alt="" src="${heroUrl(this.view.heroes[w.id])}" /></figure>
+        <div>
         <p class="kicker">${youWon ? 'The HOC has decided' : 'Breaking news'}</p>
         <h2>${youWon ? 'You are the new Team Leader!' : `${esc(w.name)} becomes Team Leader`}</h2>
         <ol class="standings">${ranks
-          .map((p) => `<li class="${p.id === s.winner ? 'winner' : ''}"><span>${esc(p.name)}</span><b>Rank ${p.rank}</b></li>`)
+          .map((p) => `<li class="${p.id === s.winner ? 'winner' : ''}"><img alt="" src="${heroUrl(this.view.heroes[p.id])}" /><span>${esc(p.name)}</span><b>Rank ${p.rank}</b></li>`)
           .join('')}</ol>
         <p class="hint">${s.turn} turns played.</p>
         <button type="button" class="primary big" id="again-btn" data-default>Play again</button>
+        </div>
+        </div>
       </div>`;
     $('#again-btn').addEventListener('click', () => this.cb.onStart(s.players.length, this.heroPick));
   }
@@ -293,7 +368,7 @@ export class Hud {
       <div class="modal-card">
         <p class="kicker">${esc(scouts)} ${ally && unit ? 'scout' : 'scouts'} ahead</p>
         <h2>Pick the emergency call</h2>
-        <p class="lede">You answer one. ${others} to the bottom of the Alarm deck.</p>
+        <p class="lede">You answer one. ${others} to the bottom of the Alarm deck. Hold a card to see it large.</p>
         <div class="loot-pile">${s.peek!
           .map((uid) => {
             const d = def(s, uid);
@@ -336,7 +411,7 @@ export class Hud {
       <div class="modal-card">
         <p class="kicker">KO · open pile</p>
         <h2>${esc(from.name)} is down. Take one card.</h2>
-        <p class="lede">Pick order: ${order}. Cards nobody takes go to the discard.</p>
+        <p class="lede">Pick order: ${order}. Cards nobody takes go to the discard. Hold a card to see it large.</p>
         <div class="loot-pile">${l.pile
           .map((uid) => {
             const d = def(s, uid);
@@ -480,13 +555,14 @@ export class Hud {
     const winning = h > v || surge;
     this.combat.className = `${c.isShowdown ? 'showdown' : ''} ${winning ? 'winning' : 'losing'}`;
     this.combat.innerHTML = `
-      <div class="side hero"><small>${heroes}</small><strong data-testid="hero-total">${h}</strong></div>
+      <div class="tug"><i style="width:${Math.round((100 * Math.max(0, h)) / Math.max(1, Math.max(0, h) + v))}%"></i></div>
+      <div class="side hero"><small>${heroes}</small><div class="num"><img alt="" src="${heroUrl(this.view.heroes[s.active])}" /><strong data-testid="hero-total">${h}</strong></div></div>
       <div class="vs"><span>${winning ? 'AHEAD' : 'BEHIND'}</span><em>vs</em><small>${esc(district)}</small>${
         notorietyBonus(s) ? `<small class="notoriety" title="Villains hit harder as your Rank rises (max +${s.config.notorietyCap}).">Notoriety +${notorietyBonus(s)}</small>` : ''
       }${
         surge ? `<small class="surge" title="${esc(ORIGINS.awakened.text)}">Unstable Surge wins it</small>` : ''
       }</div>
-      <div class="side villain"><small>${names}</small><strong data-testid="villain-total">${v}</strong></div>
+      <div class="side villain"><small>${names}</small><div class="num"><strong data-testid="villain-total">${v}</strong>${c.villains.length ? `<img alt="" src="${import.meta.env.BASE_URL}${c.villains[0].uid === s.bossUid ? 'portraits/rift' : `cards/${s.cards[c.villains[0].uid]}`}.webp" />` : ''}</div></div>
       <div class="combat-foot">${
         c.stage === 'flee'
           ? 'Escape: Action Die 5+ succeeds'
@@ -694,7 +770,7 @@ export class Hud {
     const d = def(s, uid);
     const acts = this.view.legal.filter((a) => actionHandCard(s, a) === uid);
     this.menu.hidden = false;
-    this.menu.innerHTML = `<div class="menu-head"><b>${esc(d.name)}</b><small>${esc(kindLabel(d))}</small><p>${esc(d.text)}</p></div>`;
+    this.menu.innerHTML = `<div class="menu-head"><b>${esc(d.name)}</b><small>${esc(kindLabel(d))}</small><p>${esc(d.text)}</p><p class="hold-hint">Hold any card to see it large.</p></div>`;
     const list = document.createElement('div');
     list.className = 'menu-actions';
     if (!acts.length) {

@@ -4,8 +4,11 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { CARD_BY_ID } from '../rules/cards';
 import { DISTRICT_IDS, DISTRICT_INFO, spotlightHolder } from '../rules/engine';
 import type { Action, Deck, DistrictId, GameEvent, GameState } from '../rules/types';
+import {
+  arenaSheet, decal, deckEdge, districtPlate, enamel, gold, hocFloor, matGlow, matSheet, rankPipGeometry, rankPipTexture, rankPlate, roundedSlab, tableFrame, traySheet,
+} from './TableSet';
 import type { CueName } from '../audio/cues';
-import { BODY_FONT, cardBack, cardFace, heroFace, PALETTE, TITLE_FONT } from './cardArt';
+import { cardBack, cardFace, heroFace, PALETTE, TITLE_FONT } from './cardArt';
 import { heroKey, type HeroPick } from './heroes';
 import { CombatVfx } from '../vfx/CombatVfx';
 
@@ -39,12 +42,12 @@ const DRONE_ALT = 3.0;
 const TABLE_MAP = 'textures/noblemure-map.webp';
 /** Footprint a diorama is scaled into, on top of the 5 × 2.9 district base. */
 const DIORAMA_FIT = { w: 4.7, d: 2.7, z: -0.1 };
-/** Shared ink-outlined token parts (Rank track and district chaos). */
-const INK_MAT = new THREE.MeshStandardMaterial({ color: '#101828', roughness: 0.7 });
-const PIP_GEO = new THREE.CylinderGeometry(0.17, 0.17, 0.08, 6);
-const PIP_RIM_GEO = new THREE.CylinderGeometry(0.22, 0.22, 0.06, 6);
+/** Shared token parts (Rank track and district chaos). */
+const PIP_GEO = rankPipGeometry();
+const PIP_MAPS = Array.from({ length: 10 }, () => null as THREE.CanvasTexture | null);
+const RANK_X = Array.from({ length: 10 }, (_, i) => -2.07 + i * 0.46);
+const CHAOS_X = [1.45, 1.87, 2.29];
 const CHAOS_GEO = new THREE.CylinderGeometry(0.14, 0.14, 0.1, 20);
-const CHAOS_RIM_GEO = new THREE.CylinderGeometry(0.19, 0.19, 0.08, 20);
 const COMBAT_POS = new THREE.Vector3(0, 0, 1.0);
 /** Seconds the action die tumbles before it shows its value. */
 const DIE_ROLL = 0.9;
@@ -124,23 +127,8 @@ const clamp01 = (t: number) => Math.min(1, Math.max(0, t));
 function canvasTexture(c: HTMLCanvasElement): THREE.CanvasTexture {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
+  t.anisotropy = 8;
   return t;
-}
-
-/** Bright comic daytime sky: gradient with a soft sun glow. */
-function skyTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 16;
-  c.height = 256;
-  const ctx = c.getContext('2d')!;
-  const g = ctx.createLinearGradient(0, 0, 0, 256);
-  g.addColorStop(0, '#2f8ff0');
-  g.addColorStop(0.55, '#7cc6ff');
-  g.addColorStop(1, '#d9f0ff');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 16, 256);
-  return canvasTexture(c);
 }
 
 /**
@@ -172,47 +160,9 @@ function prepareGenerated(root: THREE.Object3D, each?: (m: THREE.Mesh) => void):
   });
 }
 
-function labelMesh(text: string, color: string, width: number, sub?: string): THREE.Mesh {
-  const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = sub ? 160 : 96;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, c.width, c.height);
-  ctx.strokeStyle = '#101828';
-  ctx.lineWidth = 8;
-  ctx.strokeRect(4, 4, c.width - 8, c.height - 8);
-  ctx.fillStyle = color;
-  ctx.fillRect(4, 4, 14, c.height - 8);
-  ctx.fillStyle = '#101828';
-  let size = 54;
-  ctx.font = `400 ${size}px ${TITLE_FONT}`;
-  while (ctx.measureText(text.toUpperCase()).width > c.width - 44 && size > 22) {
-    size -= 2;
-    ctx.font = `400 ${size}px ${TITLE_FONT}`;
-  }
-  ctx.textBaseline = 'middle';
-  ctx.fillText(text.toUpperCase(), 26, 48);
-  if (sub) {
-    ctx.fillStyle = '#3a4660';
-    const subU = sub.toUpperCase();
-    let sub2 = 30;
-    ctx.font = `700 ${sub2}px ${BODY_FONT}`;
-    while (ctx.measureText(subU).width > c.width - 44 && sub2 > 16) {
-      sub2 -= 2;
-      ctx.font = `700 ${sub2}px ${BODY_FONT}`;
-    }
-    ctx.fillText(subU, 28, 118);
-  }
-  const mat = new THREE.MeshBasicMaterial({ map: canvasTexture(c), transparent: true, depthWrite: false });
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(width, (width * c.height) / c.width), mat);
-  m.rotation.x = -Math.PI / 2;
-  return m;
-}
-
 export class TableScene {
   readonly root = new THREE.Group();
-  private readonly cardGeo = new THREE.BoxGeometry(CARD_SIZE.w, CARD_SIZE.h, CARD_SIZE.d);
+  private readonly cardGeo = roundedSlab(CARD_SIZE.w, CARD_SIZE.h, CARD_SIZE.d, 0.06);
   private readonly edgeMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.6 });
   private readonly faceMats = new Map<string, THREE.MeshStandardMaterial>();
   private readonly backMats = new Map<Deck, THREE.MeshStandardMaterial>();
@@ -316,11 +266,11 @@ export class TableScene {
   // ------------------------------------------------------------ build
 
   private buildLights(): void {
-    this.scene.background = skyTexture();
+    this.scene.background = new THREE.Color('#1a5fd0');
     this.scene.fog = new THREE.Fog('#9ed8ff', 26, 48);
-    this.root.add(new THREE.HemisphereLight('#dff2ff', '#f2d9a8', 1.1));
-    this.root.add(new THREE.AmbientLight('#ffffff', 0.15));
-    const key = new THREE.DirectionalLight('#fff6e0', 1.9);
+    this.root.add(hocFloor());
+    this.root.add(new THREE.HemisphereLight('#e6f3ff', '#ffe2b8', 1.15));
+    const key = new THREE.DirectionalLight('#fff1d2', 2.3);
     key.position.set(-6, 14, 9);
     key.castShadow = true;
     key.shadow.mapSize.set(2048, 2048);
@@ -330,6 +280,8 @@ export class TableScene {
     cam.top = 12;
     cam.bottom = -12;
     key.shadow.bias = -0.0005;
+    key.shadow.radius = 3;
+    key.shadow.intensity = 0.8;
     this.root.add(key);
     const red = new THREE.PointLight('#ff3048', 4, 10, 1.6);
     red.position.set(-7, 3, -5);
@@ -391,7 +343,22 @@ export class TableScene {
     ctx.textAlign = 'center';
     ctx.fillText('NOBLEMURE CITY', 512, 640);
     const tex = canvasTexture(c);
-    const tableMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.82, metalness: 0.05 });
+    const tableMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.62, metalness: 0 });
+    // print grade: richer ink, and a vignette that draws the eye to the middle of the board
+    tableMat.onBeforeCompile = (sh) => {
+      sh.fragmentShader = sh.fragmentShader.replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        {
+          vec3 ink = diffuseColor.rgb;
+          ink = mix(vec3(dot(ink, vec3(0.2126, 0.7152, 0.0722))), ink, 1.1);
+          ink = mix(ink, ink * ink * (3.0 - 2.0 * clamp(ink, 0.0, 1.0)), 0.25);
+          ink *= 0.86;
+          vec2 q = (vMapUv - 0.5) * vec2(1.0, 0.92);
+          diffuseColor.rgb = max(ink, 0.0) * mix(1.0, 0.5, smoothstep(0.26, 0.72, length(q)));
+        }`,
+      );
+    };
     this.tableMat = tableMat;
     const table = new THREE.Mesh(new THREE.PlaneGeometry(26, 17.75), tableMat);
     table.rotation.x = -Math.PI / 2;
@@ -399,26 +366,7 @@ export class TableScene {
     table.receiveShadow = true;
     this.root.add(table);
 
-    const rimMat = new THREE.MeshStandardMaterial({ color: '#1d5fd8', roughness: 0.35, metalness: 0.2 });
-    const trimMat = new THREE.MeshStandardMaterial({ color: '#ffd23a', emissive: '#ffb000', emissiveIntensity: 0.2, roughness: 0.3, metalness: 0.3 });
-    const rimLong = new THREE.BoxGeometry(26.8, 0.5, 0.4);
-    const rimShort = new THREE.BoxGeometry(0.4, 0.5, 18.5);
-    const parts: [THREE.BufferGeometry, number, number][] = [
-      [rimLong, 0, -9.68],
-      [rimLong, 0, 8.48],
-      [rimShort, -13.2, -0.6],
-      [rimShort, 13.2, -0.6],
-    ];
-    for (const [geo, x, z] of parts) {
-      const m = new THREE.Mesh(geo, rimMat);
-      m.position.set(x, 0.2, z);
-      m.castShadow = m.receiveShadow = true;
-      this.root.add(m);
-      const trim = new THREE.Mesh(geo, trimMat);
-      trim.scale.set(geo === rimLong ? 1 : 1.02, 0.08, geo === rimLong ? 1.02 : 1);
-      trim.position.set(x, 0.47, z);
-      this.root.add(trim);
-    }
+    this.root.add(tableFrame(-0.6));
   }
 
   private windowTexture(): THREE.CanvasTexture {
@@ -456,13 +404,17 @@ export class TableScene {
       const g = new THREE.Group();
       g.position.copy(DISTRICT_POS[id]);
       const base = new THREE.Mesh(
-        new THREE.BoxGeometry(5.0, 0.24, 2.9),
-        new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#4da3ff', emissiveIntensity: 0.0, roughness: 0.6, metalness: 0.05 }),
+        roundedSlab(5.0, 0.24, 2.9, 0.22),
+        Object.assign(enamel.clone(), { emissive: new THREE.Color('#4da3ff'), emissiveIntensity: 0 }),
       );
       base.position.y = 0.12;
-      base.receiveShadow = true;
+      base.castShadow = base.receiveShadow = true;
       base.userData.district = id;
       g.add(base);
+      const trim = new THREE.Mesh(roundedSlab(5.16, 0.1, 3.06, 0.28), gold);
+      trim.position.y = -0.04;
+      trim.receiveShadow = true;
+      base.add(trim);
       this.districtBases.set(id, base);
 
       const decor = new THREE.Group();
@@ -522,20 +474,20 @@ export class TableScene {
       }
 
       const info = DISTRICT_INFO[id];
-      const label = labelMesh(info.name, id === 'ruins' ? '#e23a4a' : id === 'harbor' ? '#1d8fe8' : '#ffb800', 3.5, info.text);
-      label.position.set(-0.5, 0.26, 1.85);
-      g.add(label);
+      const accent = id === 'ruins' ? '#ff4d5e' : id === 'harbor' ? '#4db2ff' : '#ffc21a';
+      const plate = decal(districtPlate(info.name, info.text, accent, 5.3, 0.92, CHAOS_X), 5.3, 0.92);
+      plate.position.set(0, 0.2, 1.9);
+      plate.userData.district = id;
+      g.add(plate);
 
       const pips: THREE.Mesh[] = [];
       for (let i = 0; i < 3; i++) {
-        const rim = new THREE.Mesh(CHAOS_RIM_GEO, INK_MAT);
-        rim.position.set(1.75 + i * 0.4, 0.3, 1.85);
-        g.add(rim);
         const pip = new THREE.Mesh(
           CHAOS_GEO,
           new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#ff2040', emissiveIntensity: 0, roughness: 0.45 }),
         );
-        pip.position.set(1.75 + i * 0.4, 0.36, 1.85);
+        pip.position.set(CHAOS_X[i], 0.25, 1.9);
+        pip.castShadow = true;
         g.add(pip);
         pips.push(pip);
       }
@@ -549,36 +501,32 @@ export class TableScene {
     const g = new THREE.Group();
     g.position.copy(seat.origin);
     g.rotation.y = seat.yaw;
-    const pad = new THREE.Mesh(
-      new THREE.PlaneGeometry(8.4, 2.9),
-      new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#ffd23a', emissiveIntensity: 0, transparent: true, opacity: 0.35 }),
-    );
-    pad.rotation.x = -Math.PI / 2;
-    pad.position.set(0, 0.01, 0);
+    const pad = decal(matSheet(), 8.4, 1.76);
+    pad.material.emissive.set('#ffb300');
+    pad.material.emissiveMap = canvasTexture(matGlow());
+    pad.material.emissiveIntensity = 0;
+    pad.position.set(0, 0.012, 0.1);
     g.add(pad);
     this.seatGlow.push(pad);
     const pips: THREE.Mesh[] = [];
-    // Ink bar behind the track so it reads on the busy illustrated map.
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.05, 0.62), INK_MAT);
-    bar.position.set(-3.6 + 4.5 * 0.42, 0.025, -1.75);
-    bar.receiveShadow = true;
-    g.add(bar);
+    const plate = decal(rankPlate(4.8, 0.66, RANK_X), 4.8, 0.66);
+    plate.position.set(-1.6, 0.022, -1.72);
+    g.add(plate);
     for (let r = 0; r < 10; r++) {
-      const rim = new THREE.Mesh(PIP_RIM_GEO, INK_MAT);
-      rim.position.set(-3.6 + r * 0.42, 0.07, -1.75);
-      g.add(rim);
+      const map = (PIP_MAPS[r] ??= rankPipTexture(r + 1));
       const pip = new THREE.Mesh(
         PIP_GEO,
-        new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#ffb800', emissiveIntensity: 0, metalness: 0.1, roughness: 0.45 }),
+        new THREE.MeshStandardMaterial({ map, color: '#ffffff', emissive: '#ffb800', emissiveMap: map, emissiveIntensity: 0, metalness: 0.1, roughness: 0.35 }),
       );
-      pip.position.set(-3.6 + r * 0.42, 0.11, -1.75);
+      pip.position.set(-1.6 + RANK_X[r], 0.07, -1.72);
+      pip.rotation.y = -seat.yaw; // numbers read upright from the player's side
       pip.castShadow = true;
       g.add(pip);
       pips.push(pip);
     }
     this.rankPips.push(pips);
-    const hero = new THREE.Mesh(new THREE.BoxGeometry(CARD_SIZE.w, CARD_SIZE.h * 2, CARD_SIZE.d), this.edgeMat);
-    hero.position.set(1.3, 0.05, -1.72);
+    const hero = new THREE.Mesh(roundedSlab(CARD_SIZE.w, CARD_SIZE.h * 2, CARD_SIZE.d, 0.06), this.edgeMat);
+    hero.position.set(1.5, 0.05, -1.72);
     hero.scale.setScalar(1.08);
     hero.castShadow = true;
     hero.receiveShadow = true;
@@ -590,19 +538,24 @@ export class TableScene {
     this.root.add(g);
   }
 
+  /** Player index sitting at a seat, or -1. */
+  playerAt(seat: number): number {
+    return this.seatOf.indexOf(seat);
+  }
+
   private seatGroup(i: number): THREE.Object3D {
     return this.root.children.find((c) => c.userData.seat === i)!;
   }
 
   private makeStack(deck: Deck): THREE.Mesh {
-    const mats = [this.edgeMat, this.edgeMat, this.backMat(deck), this.edgeMat, this.edgeMat, this.edgeMat];
-    const m = new THREE.Mesh(new THREE.BoxGeometry(CARD_SIZE.w, 1, CARD_SIZE.d), mats);
+    const tray = decal(traySheet(deck === 'alarm' ? '#ff4d5e' : '#4db2ff', 3.2, 1.8), 3.2, 1.8);
+    tray.position.set((DECK_POS[deck].x + DISCARD_POS[deck].x) / 2, 0.014, DECK_POS[deck].z);
+    this.root.add(tray);
+    const side = deckEdge();
+    const m = new THREE.Mesh(roundedSlab(CARD_SIZE.w, 1, CARD_SIZE.d, 0.06), [side, side, this.backMat(deck), side, side, side]);
     m.position.copy(DECK_POS[deck]);
     m.castShadow = m.receiveShadow = true;
     this.root.add(m);
-    const label = labelMesh(deck === 'alarm' ? 'Alarm' : 'Arsenal', deck === 'alarm' ? '#ff4d5e' : '#4da3ff', 1.6);
-    label.position.set(DECK_POS[deck].x, 0.02, DECK_POS[deck].z + 1.05);
-    this.root.add(label);
     return m;
   }
 
@@ -616,11 +569,11 @@ export class TableScene {
 
   private makeCombatRing(): THREE.Mesh {
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(2.3, 2.42, 64),
-      new THREE.MeshBasicMaterial({ color: '#ff3048', transparent: true, opacity: 0.45 }),
+      new THREE.PlaneGeometry(5.4, 5.4),
+      new THREE.MeshBasicMaterial({ map: canvasTexture(arenaSheet()), color: '#ff3048', transparent: true, opacity: 0.45, depthWrite: false }),
     );
     ring.rotation.x = -Math.PI / 2;
-    ring.position.copy(COMBAT_POS).setY(0.015);
+    ring.position.copy(COMBAT_POS).setY(0.017);
     this.root.add(ring);
     return ring;
   }
@@ -671,7 +624,7 @@ export class TableScene {
   private faceMat(defId: string): THREE.MeshStandardMaterial {
     let m = this.faceMats.get(defId);
     if (!m) {
-      m = new THREE.MeshStandardMaterial({ map: canvasTexture(cardFace(defId)), roughness: 0.55 });
+      m = new THREE.MeshStandardMaterial({ map: canvasTexture(cardFace(defId)), color: '#cfcfcf', roughness: 0.7, envMapIntensity: 0.35 });
       this.faceMats.set(defId, m);
     }
     return m;
@@ -680,7 +633,7 @@ export class TableScene {
   private backMat(deck: Deck): THREE.MeshStandardMaterial {
     let m = this.backMats.get(deck);
     if (!m) {
-      m = new THREE.MeshStandardMaterial({ map: canvasTexture(cardBack(deck)), roughness: 0.55 });
+      m = new THREE.MeshStandardMaterial({ map: canvasTexture(cardBack(deck)), roughness: 0.36 });
       this.backMats.set(deck, m);
     }
     return m;
@@ -752,16 +705,16 @@ export class TableScene {
       // rank pips
       this.rankPips[seat].forEach((pip, r) => {
         const mat = pip.material as THREE.MeshStandardMaterial;
-        mat.emissiveIntensity = r < p.rank ? (p.finalist ? 0.9 : 0.45) : 0;
-        mat.color.set(r < p.rank ? '#ffc21a' : '#ffffff');
-        pip.position.y = r < p.rank ? 0.14 : 0.11;
+        mat.emissiveIntensity = r < p.rank ? (p.finalist ? 0.6 : 0.28) : 0;
+        mat.color.set(r < p.rank ? '#ffc21a' : '#5f7bb5');
+        pip.position.y = r < p.rank ? 0.1 : 0.05;
       });
       const pick = this.heroPicks[pi];
       const hc = this.heroCards[seat];
       if (pick) {
         const key = heroKey(pick);
         if (hc.key !== key) {
-          const mat = (side: 'hero' | 'civilian') => new THREE.MeshStandardMaterial({ map: canvasTexture(heroFace(pick, side)), roughness: 0.55 });
+          const mat = (side: 'hero' | 'civilian') => new THREE.MeshStandardMaterial({ map: canvasTexture(heroFace(pick, side)), roughness: 0.36 });
           const old = hc.mesh.material;
           if (Array.isArray(old)) old.slice(2, 4).forEach((m) => { (m as THREE.MeshStandardMaterial).map?.dispose(); m.dispose(); });
           hc.mesh.material = [this.edgeMat, this.edgeMat, mat('hero'), mat('civilian'), this.edgeMat, this.edgeMat];
@@ -773,7 +726,7 @@ export class TableScene {
       }
       hc.mesh.visible = !!pick && !this.isBackRow(seat);
       const glow = this.seatGlow[seat].material as THREE.MeshStandardMaterial;
-      glow.emissiveIntensity = pi === s.active && s.phase !== 'gameOver' ? 0.35 : 0;
+      glow.emissiveIntensity = pi === s.active && s.phase !== 'gameOver' ? 1.4 : 0;
       glow.color.set(p.ko ? '#ffb3bb' : '#ffffff');
     });
 
@@ -853,6 +806,7 @@ export class TableScene {
       if (pile.length) {
         const defId = s.cards[pile[pile.length - 1]];
         top.material = [this.edgeMat, this.edgeMat, this.faceMat(defId), this.backMat(deck), this.edgeMat, this.edgeMat];
+        top.userData.defId = defId;
         top.position.copy(DISCARD_POS[deck]).setY(Math.min(0.4, pile.length * 0.006) + 0.01);
         top.rotation.set(0, 0.12, 0);
       }
@@ -863,7 +817,7 @@ export class TableScene {
       this.chaosPips.get(d.id)!.forEach((pip, i) => {
         const cm = pip.material as THREE.MeshStandardMaterial;
         cm.emissiveIntensity = i < d.chaos ? 0.9 : 0;
-        cm.color.set(i < d.chaos ? '#ff2a3c' : '#ffffff');
+        cm.color.set(i < d.chaos ? '#ff2a3c' : '#5f7bb5');
       });
     }
 
@@ -875,7 +829,7 @@ export class TableScene {
       const o = this.seats[this.seatOf[holder]].origin;
       this.spot.position.set(o.x * 0.6, 10, o.z * 0.6);
       this.spot.target.position.copy(o);
-      this.spot.intensity = 260;
+      this.spot.intensity = 90;
     } else {
       this.spot.intensity = 0;
     }
@@ -1058,7 +1012,7 @@ export class TableScene {
       const back = this.isBackRow(i);
       // the back row keeps only its cards; Rank is on the player chips
       for (const part of g.children) if (part !== this.seatGlow[i] && part !== this.heroCards[i].mesh) part.visible = !back;
-      this.seatGlow[i].scale.y = back ? 0.48 : 1;
+      this.seatGlow[i].scale.y = back ? 0.8 : 1;
     });
     this.drone.holder = null; // hover again at the moved seat
     return true;
@@ -1182,10 +1136,10 @@ export class TableScene {
     d.lens.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), toSeat.clone().normalize());
     d.lens.position.copy(toSeat.clone().multiplyScalar(0.5));
     d.lens.scale.set(1, toSeat.length() / 3.2, 1);
-    (d.lens.material as THREE.MeshBasicMaterial).opacity = d.leaving ? 0 : 0.13 * k;
+    (d.lens.material as THREE.MeshBasicMaterial).opacity = d.leaving ? 0 : 0.07 * k;
     this.spot.position.copy(d.root.position);
     this.spot.target.position.copy(d.look);
-    this.spot.intensity = d.leaving ? 0 : 200 * k;
+    this.spot.intensity = d.leaving ? 0 : 75 * k;
     if (d.leaving && d.t >= 1) d.root.visible = false;
   }
 
@@ -1325,7 +1279,6 @@ export class TableScene {
           plinth.scale.set((size.x * scale + 0.3) / 5.0, 0.6, (size.z * scale + 0.3) / 2.9);
           plinth.position.set(0, 0.07, DIORAMA_FIT.z);
           model.position.y -= 0.1;
-          (plinth.material as THREE.MeshStandardMaterial).color.set('#1d5fd8');
           this.modelsLoaded.push(id);
         } catch (err) {
           console.warn(`District model ${file} failed, keeping procedural props`, err);
@@ -1341,6 +1294,25 @@ export class TableScene {
       if (id) return id;
     }
     return null;
+  }
+
+  /** The face-up card under the ray. Fingers are wide: with `reach` (NDC) the nearest card close by also counts. */
+  cardAt(raycaster: THREE.Raycaster, camera: THREE.Camera, point: THREE.Vector2, reach: THREE.Vector2 | null): { defId: string } | { seat: number } | null {
+    const found = new Map<THREE.Object3D, { defId: string } | { seat: number }>();
+    for (const m of this.cards.values()) if (m.visible) found.set(m, { defId: m.userData.defId as string });
+    for (const m of Object.values(this.discardTops)) if (m.visible) found.set(m, { defId: m.userData.defId as string });
+    this.heroCards.forEach(({ mesh }, seat) => mesh.visible && this.seatGroup(seat).visible && found.set(mesh, { seat }));
+    const hit = raycaster.intersectObjects([...found.keys()], false)[0];
+    if (hit) return found.get(hit.object)!;
+    if (!reach) return null;
+    let best: THREE.Object3D | null = null;
+    let dist = 1;
+    for (const m of found.keys()) {
+      const p = m.getWorldPosition(new THREE.Vector3()).project(camera);
+      const d = Math.hypot((p.x - point.x) / reach.x, (p.y - point.y) / reach.y);
+      if (d < dist) [best, dist] = [m, d];
+    }
+    return best && found.get(best)!;
   }
 
   /** Finish every card tween now (test states and screenshots). */
@@ -1453,7 +1425,8 @@ export class TableScene {
       const hot = this.districtChoice ? (id === this.hoverDistrict ? 0.9 : 0.25 + 0.15 * Math.sin(tt * 4)) : 0;
       mat.emissiveIntensity = hot;
     }
-    (this.combatRing.material as THREE.MeshBasicMaterial).opacity = 0.45 + 0.15 * Math.sin(tt * 5);
+    (this.combatRing.material as THREE.MeshBasicMaterial).opacity = 0.88 + 0.12 * Math.sin(tt * 5);
+    this.combatRing.rotation.z = tt * 0.12;
     this.updateBoss(dt);
     this.updateDrone(dt);
     this.vfx.update(dt, camera);

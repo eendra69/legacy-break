@@ -1066,54 +1066,6 @@ button {
   color: var(--alarm);
 }
 
-.prologue-page b {
-  display: block;
-  font-size: 13px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: #101828;
-}
-
-.prologue-page p {
-  margin: 2px 0 0;
-  min-height: 3.9em;
-  font-size: 13.5px;
-  line-height: 1.32;
-  color: #101828;
-}
-
-.prologue-nav {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 4px;
-}
-
-#ui .prologue-nav button {
-  min-height: 30px;
-  min-width: 34px;
-  padding: 0 8px;
-  font-size: 18px;
-  line-height: 1;
-}
-
-.prologue-dots {
-  display: flex;
-  gap: 6px;
-}
-
-.prologue-dots i {
-  width: 9px;
-  height: 9px;
-  border: 2px solid #101828;
-  background: #fff;
-  transform: rotate(45deg);
-}
-
-.prologue-dots i.on {
-  background: var(--alarm);
-}
-
 /* Final Showdown: Rift unmasked */
 #combat .unmasked {
   display: block;
@@ -1183,13 +1135,6 @@ button {
     animation: none;
     opacity: 1;
     transform: translate(-50%, -50%) rotate(-2deg);
-  }
-}
-
-@media (max-width: 700px) {
-  .prologue-page p {
-    font-size: 12px;
-    min-height: 4.6em;
   }
 }
 

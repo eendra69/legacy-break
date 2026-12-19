@@ -1,13 +1,16 @@
-import { cardArtLoaded, heroArtLoaded } from '../view/cardArt';
-import { assignHeroes, type HeroPick } from '../view/heroes';
+import { cardArtLoaded, cardFace, closeUp, heroArtLoaded, heroFace, kindLabel } from '../view/cardArt';
+import { assignHeroes, HERO_BY_ID, type HeroPick } from '../view/heroes';
 import * as THREE from 'three';
 import { Loop } from '../core/Loop';
-import { createRenderer, resizeRenderer } from '../core/Renderer';
+import { createRenderer, resizeRenderer, studioEnvironment } from '../core/Renderer';
 import { heuristicBot } from '../rules/bots';
+import { CARD_BY_ID } from '../rules/cards';
+import { ORIGINS } from '../rules/origins';
 import { apply, createGame, legalActions, whoActs } from '../rules/engine';
 import type { Action, DistrictId, GameState } from '../rules/types';
 import { GameAudio } from '../audio/GameAudio';
 import { loadSettings, PACE } from '../systems/settings';
+import { CardPeek, type PeekCard } from '../ui/CardPeek';
 import { Hud } from '../ui/Hud';
 import { Menu } from '../ui/Menu';
 import { layoutFor } from '../ui/layout';
@@ -63,6 +66,8 @@ export class Game {
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.renderer = createRenderer(canvas);
+    this.scene.environment = studioEnvironment(this.renderer);
+    this.scene.environmentIntensity = 0.4;
     this.table = new TableScene(this.scene);
     this.hud = new Hud({
       onAction: (a) => this.humanAction(a),
@@ -88,6 +93,14 @@ export class Game {
     document.addEventListener('visibilitychange', this.onHidden);
     canvas.addEventListener('pointermove', (e) => this.onPointer(e, false));
     canvas.addEventListener('click', (e) => this.onPointer(e, true));
+    new CardPeek({
+      fromElement: (el) => {
+        const id = this.hud.cardOf(el);
+        return id === null ? null : this.peekCard(id);
+      },
+      fromTable: (x, y, touch) => this.peekTable(x, y, touch),
+      onOpen: () => this.audio.play('card'),
+    });
     this.calmQuery.addEventListener('change', this.applySettings);
     this.applySettings();
     resizeRenderer(this.renderer, this.camera, 2);
@@ -231,15 +244,45 @@ export class Game {
 
   // ------------------------------------------------------------ input & camera
 
+  private aim(x: number, y: number): DOMRect {
+    const r = this.canvas.getBoundingClientRect();
+    this.pointer.set(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1);
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    return r;
+  }
+
+  private peekCard(defId: string): PeekCard {
+    const d = CARD_BY_ID[defId];
+    return { key: defId, name: d.name, kind: kindLabel(d), text: d.text, face: () => closeUp(() => cardFace(defId)) };
+  }
+
+  private peekTable(x: number, y: number, touch: boolean): PeekCard | null {
+    const s = this.state;
+    if (!s) return null;
+    const r = this.aim(x, y);
+    const hit = this.table.cardAt(this.raycaster, this.camera, this.pointer, touch ? new THREE.Vector2(48 / r.width, 48 / r.height) : null);
+    if (!hit) return null;
+    if ('defId' in hit) return this.peekCard(hit.defId);
+    const p = s.players[this.table.playerAt(hit.seat)];
+    const pick = p && this.heroes[p.id];
+    if (!pick) return null;
+    const h = HERO_BY_ID[pick.id];
+    return {
+      key: `hero:${p.id}:${p.side}`,
+      name: h.title,
+      kind: `${p.name}, ${p.side === 'hero' ? 'Hero Mode' : 'Secret Identity'}`,
+      text: p.origin ? `${ORIGINS[p.origin].ability}: ${ORIGINS[p.origin].text}` : h.blurb,
+      face: () => closeUp(() => heroFace(pick, p.side)),
+    };
+  }
+
   private onPointer(e: PointerEvent | MouseEvent, click: boolean): void {
     const legal = this.legalForHuman().filter((a): a is Extract<Action, { t: 'kick' }> => a.t === 'kick' && !!a.district);
     if (!legal.length) {
       this.canvas.style.cursor = '';
       return;
     }
-    const r = this.canvas.getBoundingClientRect();
-    this.pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
-    this.raycaster.setFromCamera(this.pointer, this.camera);
+    this.aim(e.clientX, e.clientY);
     const id = this.table.pickDistrict(this.raycaster);
     this.table.setHover(id);
     this.canvas.style.cursor = id ? 'pointer' : '';
