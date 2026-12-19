@@ -24,7 +24,7 @@ export const PALETTE = {
 
 const KIND_LABEL: Record<CardKind, string> = {
   villain: 'SUPERVILLAIN',
-  enhancer: 'VILLAIN ENHANCER',
+  enhancer: 'VILLAIN MODIFIER',
   trap: 'TRAP',
   wandering: 'REINFORCEMENTS',
   unit: 'UNIT',
@@ -53,7 +53,6 @@ export function kindLabel(d: CardDef): string {
 }
 
 function badgeValue(d: CardDef): string | null {
-  if (d.kind === 'enhancer') return `${(d.enhance ?? 0) > 0 ? '+' : ''}${d.enhance}`;
   if (d.bonus !== undefined && d.bonus !== 0) return `+${d.bonus}`;
   if (d.kind === 'power') return `R${d.rank}`;
   return null;
@@ -316,7 +315,6 @@ function emblem(ctx: CanvasRenderingContext2D, d: CardDef, cx: number, cy: numbe
 
 function footer(d: CardDef): string {
   if (d.gold) return `${d.gold} GOLD`;
-  if (d.kind === 'enhancer') return `LOOT ${(d.treasureMod ?? 0) > 0 ? '+' : ''}${d.treasureMod}`;
   return '';
 }
 
@@ -429,9 +427,9 @@ const ART_FOCUS: Record<string, number> = {
   u_strike: 0.5,
   u_support: 0.38,
   u_recon: 0.38,
-  e_rookie: 0.36,
+  e_rookie: 0.375,
   e_live: 0.4,
-  e_terluka: 0.34,
+  e_terluka: 0.405,
   e_overdrive: 0.45,
   e_bersenjata: 0.45,
   t_bocor: 0.47,
@@ -774,8 +772,8 @@ export function cardFace(defId: string): HTMLCanvasElement {
     faceCache.set(key, vc);
     return vc;
   }
-  if (d.kind === 'ally' || d.kind === 'item' || d.kind === 'oneshot' || d.kind === 'levelup' || d.kind === 'power' || d.kind === 'teamup' || d.kind === 'trap' || d.kind === 'wandering') {
-    const draw = d.kind === 'oneshot' ? oneShotFace : d.kind === 'levelup' ? rankUpFace : d.kind === 'power' ? powerFace : d.kind === 'teamup' ? teamUpFace : d.kind === 'trap' ? trapFace : d.kind === 'wandering' ? backupFace : gearFace;
+  if (d.kind === 'ally' || d.kind === 'item' || d.kind === 'oneshot' || d.kind === 'levelup' || d.kind === 'power' || d.kind === 'teamup' || d.kind === 'trap' || d.kind === 'wandering' || d.kind === 'enhancer') {
+    const draw = d.kind === 'oneshot' ? oneShotFace : d.kind === 'levelup' ? rankUpFace : d.kind === 'power' ? powerFace : d.kind === 'teamup' ? teamUpFace : d.kind === 'trap' ? trapFace : d.kind === 'wandering' ? backupFace : d.kind === 'enhancer' ? modifierFace : gearFace;
     const ac = draw(d);
     faceCache.set(key, ac);
     return ac;
@@ -1182,6 +1180,65 @@ function backupFace(d: CardDef): HTMLCanvasElement {
   ctx.strokeRect(24, boxY, CARD_W - 48, boxH);
   const rules = fitLines(ctx, d.text, CARD_W - 64, 18, 5);
   writeLines(ctx, rules, boxY + (boxH - rules.h) / 2, PALETTE.night);
+  return c;
+}
+
+/** Villain modifier: red with arrows up when it strengthens the villain, green with arrows down when it weakens it. */
+function modifierFace(d: CardDef): HTMLCanvasElement {
+  const [c, ctx] = faceCanvas();
+  const n = d.enhance ?? 0;
+  const up = n > 0;
+  const dark = up ? '#a81410' : '#0b6b34';
+  ctx.lineJoin = 'round';
+  ctx.fillStyle = '#0d0a0c';
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+  burstBody(ctx, 16, up ? ['#ff6a2e', dark, 'rgba(70,6,4,0.55)'] : ['#4fd86a', dark, 'rgba(2,44,24,0.55)']);
+
+  const boxH = 92, boxY = CARD_H - 26 - boxH;
+  const x = 13, w = CARD_W - 26, y = 96, h = boxY - 30 - y;
+  const art = artImages.get(d.id);
+  if (art) drawArt(ctx, art, ART_FOCUS[d.id], x, y, w, h);
+  else {
+    ctx.fillStyle = PALETTE.gold;
+    ctx.fillRect(x, y, w, h);
+    benDay(ctx, x, y, w, h, 'rgba(16,24,40,0.14)', 9, 2.2);
+    emblem(ctx, d, CARD_W / 2, y + h / 2, 1.5, dark);
+  }
+  ctx.fillStyle = '#0d0a0c';
+  ctx.fillRect(x, y - 3, w, 5);
+  ctx.fillRect(x, y + h - 2, w, 5);
+
+  // the direction is also a shape, not only a colour
+  for (const ax of [44, CARD_W - 44]) {
+    const dir = up ? -1 : 1;
+    ctx.beginPath();
+    ctx.moveTo(ax, 44 + dir * 24);
+    ctx.lineTo(ax + 24, 44);
+    ctx.lineTo(ax + 11, 44);
+    ctx.lineTo(ax + 11, 44 - dir * 22);
+    ctx.lineTo(ax - 11, 44 - dir * 22);
+    ctx.lineTo(ax - 11, 44);
+    ctx.lineTo(ax - 24, 44);
+    ctx.closePath();
+    ctx.strokeStyle = '#0d0a0c';
+    ctx.lineWidth = 9;
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+  }
+  centredInk(ctx, `VILLAIN ${up ? '+' : ''}${n}`, CARD_W - 150, 48, 42, PALETTE.gold, 11, 4);
+  centredInk(ctx, 'VILLAIN MODIFIER', CARD_W - 60, 24, 78, '#ffffff', 6, 2);
+  centredInk(ctx, d.name.toUpperCase(), CARD_W - 50, 46, boxY - 30, '#ffffff', 10, 3);
+
+  ctx.fillStyle = PAPER;
+  ctx.fillRect(24, boxY, CARD_W - 48, boxH);
+  ctx.strokeStyle = '#0d0a0c';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(24, boxY, CARD_W - 48, boxH);
+  const rules = fitLines(ctx, d.text, CARD_W - 80, 25, 1);
+  writeLines(ctx, rules, boxY + 14, dark);
+  const how = fitLines(ctx, 'Play on any villain in combat.', CARD_W - 70, 17, 1);
+  writeLines(ctx, how, boxY + boxH - 14 - how.h, PALETTE.night);
   return c;
 }
 
