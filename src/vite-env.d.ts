@@ -8,6 +8,8 @@ interface ThreeGameDiagnostics {
   waitingOn: number | null;
   winner: number | null;
   ranks: number[];
+  /** Training Day step, 'done' after the last one, null outside the tutorial. */
+  tutorial: string | null;
   humanHand: number;
   animating: boolean;
   /** District dioramas loaded from GLB (others use procedural props). */

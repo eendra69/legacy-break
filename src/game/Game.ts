@@ -11,7 +11,9 @@ import { apply, createGame, legalActions, whoActs } from '../rules/engine';
 import type { Action, DistrictId, GameState } from '../rules/types';
 import { GameAudio } from '../audio/GameAudio';
 import { loadSettings, PACE } from '../systems/settings';
+import { Tutorial, tutorialBot, tutorialGame } from '../systems/tutorial';
 import { CardPeek, type PeekCard } from '../ui/CardPeek';
+import { Coach } from '../ui/Coach';
 import { Hud } from '../ui/Hud';
 import { Menu } from '../ui/Menu';
 import { layoutFor } from '../ui/layout';
@@ -31,6 +33,9 @@ export class Game {
   private readonly table: TableScene;
   private readonly hud: Hud;
   private readonly menu: Menu;
+  private readonly coach: Coach;
+  /** Set while Training Day runs. */
+  private tutorial: Tutorial | null = null;
   private readonly audio = new GameAudio();
   private readonly settings = loadSettings();
   private readonly raycaster = new THREE.Raycaster();
@@ -78,11 +83,25 @@ export class Game {
       },
       onDistrictHover: (id) => this.table.setHover(id as DistrictId | null),
       onMenu: () => this.openMenu(),
+      onTutorial: (pick) => {
+        this.heroPick = pick;
+        this.startTutorial();
+      },
+      onLeave: () => this.quitToTitle(),
     });
+    this.coach = new Coach(
+      document.querySelector<HTMLElement>('#ui')!,
+      () => {
+        this.tutorial?.next();
+        this.refresh();
+        this.schedule();
+      },
+      () => this.quitToTitle(),
+    );
     this.menu = new Menu(document.querySelector<HTMLElement>('#ui')!, this.settings, {
       onChange: this.applySettings,
       onSample: () => this.audio.play('sample'),
-      onRestart: () => this.startMatch(this.state!.players.length),
+      onRestart: () => (this.tutorial ? this.startTutorial() : this.startMatch(this.state!.players.length)),
       onQuit: () => this.quitToTitle(),
       onClose: () => {
         this.audio.setHushed(false);
@@ -149,9 +168,27 @@ export class Game {
   }
 
   startMatch(players: number): void {
-    this.clearTimer();
-    this.state = this.newState(players);
+    this.endTutorial();
+    this.begin(this.newState(players));
     this.seed = (this.seed * 1103515245 + 12345) >>> 0; // next match differs
+  }
+
+  private startTutorial(): void {
+    this.endTutorial();
+    this.tutorial = new Tutorial();
+    this.heroes = assignHeroes(3, this.heroPick, this.seed);
+    this.table.setHeroes(this.heroes);
+    this.begin(tutorialGame());
+  }
+
+  private endTutorial(): void {
+    this.tutorial = null;
+    this.coach.hide();
+  }
+
+  private begin(state: GameState): void {
+    this.clearTimer();
+    this.state = state;
     this.hud.hideModal();
     this.table.hideDie();
     this.table.vfx.clear();
@@ -174,6 +211,7 @@ export class Game {
 
   private quitToTitle(): void {
     this.clearTimer();
+    this.endTutorial();
     this.table.sync(this.newState(4), null); // sweep the cards off the table
     this.table.settle(this.camera);
     this.table.hideDie();
@@ -188,6 +226,7 @@ export class Game {
     const before = this.state.active;
     const r = apply(this.state, a);
     this.state = r.state;
+    this.tutorial?.follow(r.state);
     if (a.t === 'kick') this.table.hideDie();
     this.table.sync(this.state, a);
     this.table.onEvents(r.events);
@@ -206,7 +245,8 @@ export class Game {
 
   private legalForHuman(): Action[] {
     if (!this.state || whoActs(this.state) !== HUMAN) return [];
-    return legalActions(this.state, HUMAN);
+    const acts = legalActions(this.state, HUMAN);
+    return this.tutorial ? this.tutorial.open(this.state, acts) : acts;
   }
 
   private refresh(finaleMs = 0): void {
@@ -214,6 +254,8 @@ export class Game {
     const legal = this.legalForHuman();
     this.hud.render({ state: this.state, human: HUMAN, legal, waitingOn: whoActs(this.state), heroes: this.heroes, finaleMs });
     this.table.setDistrictChoice(legal.some((a) => a.t === 'kick' && a.district));
+    if (this.tutorial?.step) this.coach.show(this.tutorial.step, this.tutorial.index, this.tutorial.reading, this.state);
+    else this.coach.hide();
     this.publishDiagnostics();
   }
 
@@ -225,6 +267,11 @@ export class Game {
     const pid = whoActs(s);
     if (pid === null) return;
     const wait = this.botDelay * PACE[this.settings.speed].wait;
+    if (this.tutorial?.reading) return;
+    if (this.tutorial && !this.tutorial.step) {
+      this.timer = window.setTimeout(() => this.hud.showTrained(), wait * 2); // let the escape play out
+      return;
+    }
     if (pid === HUMAN) {
       const c = s.combat;
       const bystander = s.phase === 'combat' && c!.stage === 'fight' && s.active !== HUMAN && c!.helper !== HUMAN;
@@ -234,7 +281,7 @@ export class Game {
     }
     const quick = s.phase === 'combat' && s.combat!.stage === 'fight';
     this.timer = window.setTimeout(() => {
-      if (this.state) this.dispatch(heuristicBot(this.state, pid));
+      if (this.state) this.dispatch(this.tutorial ? tutorialBot(this.state, pid) : heuristicBot(this.state, pid));
     }, quick ? wait * 0.5 : wait);
   }
 
@@ -488,6 +535,7 @@ export class Game {
       active: s?.active ?? -1,
       waitingOn: s ? whoActs(s) : null,
       winner: s?.winner ?? null,
+      tutorial: this.tutorial ? (this.tutorial.step?.id ?? 'done') : null,
       ranks: s?.players.map((p) => p.rank) ?? [],
       humanHand: s?.players[HUMAN].hand.length ?? 0,
       animating: this.table.animating,

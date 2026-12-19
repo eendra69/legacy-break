@@ -1079,3 +1079,146 @@
     white-space: normal;
   }
 }
+
+/* ---------------------------------------------------------------- tutorial */
+
+#coach {
+  position: fixed;
+  z-index: 13;
+  width: min(330px, calc(100vw - 16px));
+  padding: 10px 14px 12px;
+  color: #101828;
+  background: linear-gradient(180deg, #fff6c9, #ffe07a);
+  border: 3px solid var(--ink-line);
+  border-radius: 14px;
+  box-shadow: 0 4px 0 var(--ink-line), 0 14px 26px rgba(4, 16, 56, 0.45);
+  transition: left 0.22s ease-out, top 0.22s ease-out;
+  pointer-events: auto;
+}
+
+#coach h2 {
+  margin: 0 0 2px;
+  font: 400 23px/1.1 var(--title-font);
+  letter-spacing: 0.02em;
+  color: #b3122a;
+}
+
+#coach p {
+  margin: 0;
+  font-size: 15.5px;
+  line-height: 1.32;
+}
+
+.coach-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 9px;
+  font-size: 13px;
+}
+
+.coach-bar span {
+  margin-right: auto;
+}
+
+#ui .coach-bar button {
+  min-height: 40px;
+  padding: 4px 12px;
+  font-size: 15px;
+}
+
+#coach-ring {
+  position: fixed;
+  z-index: 12;
+  border: 4px solid #ffd02e;
+  border-radius: 14px;
+  box-shadow: 0 0 0 3px var(--ink-line), 0 0 22px 6px rgba(255, 208, 46, 0.75);
+  pointer-events: none;
+  animation: coach-pulse 1.1s ease-in-out infinite alternate;
+}
+
+@keyframes coach-pulse {
+  to {
+    box-shadow: 0 0 0 3px var(--ink-line), 0 0 8px 1px rgba(255, 208, 46, 0.5);
+  }
+}
+
+.calm #coach,
+.calm #coach-ring {
+  animation: none;
+  transition: none;
+}
+
+/* the note says what to do, so the banner would only repeat it */
+.coached #banner {
+  visibility: hidden;
+}
+
+.modal.trained ul {
+  margin: 10px 0 14px;
+  padding-left: 20px;
+  text-align: left;
+}
+
+.modal.trained li {
+  margin-bottom: 6px;
+  line-height: 1.35;
+}
+
+@media (max-height: 500px) {
+  #coach h2 {
+    font-size: 20px;
+  }
+
+  #coach p {
+    font-size: 14px;
+    line-height: 1.25;
+  }
+
+  .coach-bar {
+    margin-top: 5px;
+  }
+}
+
+/* three buttons share the title bar */
+.title-bar button {
+  white-space: nowrap;
+}
+
+@media (max-width: 900px) {
+  .title-bar {
+    gap: 8px;
+  }
+
+  #ui .title-bar button:not(.primary) {
+    padding-inline: 10px;
+  }
+}
+
+@media (max-width: 400px) {
+  #ui .title-bar #start-btn {
+    padding-inline: 14px;
+    font-size: 20px;
+  }
+}
+
+@media (max-width: 374px) {
+  .title-bar {
+    gap: 6px;
+  }
+
+  #ui .title-bar #start-btn {
+    padding-inline: 8px;
+    font-size: 18px;
+  }
+
+  #ui .title-bar button:not(.primary) {
+    padding-inline: 7px;
+    font-size: 14px;
+  }
+}
+
+/* the lesson is over: the line about ending the turn no longer applies */
+#ui:has(#modal.trained:not([hidden])) #banner {
+  visibility: hidden;
+}

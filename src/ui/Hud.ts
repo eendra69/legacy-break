@@ -20,6 +20,9 @@ export interface HudCallbacks {
   onStart(players: number, hero: HeroPick): void;
   onDistrictHover(id: string | null): void;
   onMenu(): void;
+  onTutorial(hero: HeroPick): void;
+  /** Back to the title screen. */
+  onLeave(): void;
 }
 
 const $ = <T extends HTMLElement>(sel: string) => {
@@ -137,7 +140,7 @@ export class Hud {
       }
       if (e.key === ' ') {
         const scope = this.modal.hidden ? this.actions : this.modal;
-        const def = scope.querySelector<HTMLButtonElement>('[data-default]');
+        const def = document.querySelector<HTMLButtonElement>('#coach:not([hidden]) [data-default]') ?? scope.querySelector<HTMLButtonElement>('[data-default]');
         if (def) {
           e.preventDefault();
           def.click();
@@ -206,6 +209,7 @@ export class Hud {
         </div>
         <div class="title-bar">
           <button type="button" class="primary big" id="start-btn" data-default>Start Match</button>
+          <button type="button" id="tutorial-btn">Tutorial</button>
           <button type="button" id="settings-btn">Settings</button>
         </div>
       </div>`;
@@ -242,6 +246,7 @@ export class Hud {
     markHero();
     this.wirePrologue();
     $('#settings-btn').addEventListener('click', () => this.cb.onMenu());
+    $('#tutorial-btn').addEventListener('click', () => this.cb.onTutorial(this.heroPick));
     $('#start-btn').addEventListener('click', () => this.cb.onStart(this.playerCount, this.heroPick));
   }
 
@@ -323,6 +328,32 @@ export class Hud {
     el.classList.add('show');
     window.clearTimeout(this.revealTimer);
     this.revealTimer = window.setTimeout(() => el!.classList.remove('show'), 5300);
+  }
+
+  /** Training Day is over: what the two turns left out, and the way into a real match. */
+  showTrained(): void {
+    this.closeMenu();
+    this.modal.hidden = false;
+    this.modal.className = 'modal trained';
+    this.modal.innerHTML = `
+      <div class="modal-card">
+        <p class="kicker">Training complete</p>
+        <h2>You are ready for the field</h2>
+        <ul>
+          <li><b>Final Showdown:</b> reach Rank 10 by winning a fight, then beat Colonel Rift on your next turn.</li>
+          <li><b>Hero ID:</b> each candidate on the title screen has one ability of their own.</li>
+          <li><b>Allies and units:</b> one of each can stand with you.</li>
+          <li><b>Sell gear:</b> 1000 gold of cards buys 1 Rank.</li>
+          <li><b>Secret Identity:</b> weaker in a fight, but easier to escape.</li>
+          <li><b>Any card:</b> hold it to read it large.</li>
+        </ul>
+        <div class="row">
+          <button type="button" class="primary big" id="trained-start" data-default>Start Match</button>
+          <button type="button" id="trained-title">Back to title</button>
+        </div>
+      </div>`;
+    $('#trained-start').addEventListener('click', () => this.cb.onStart(this.playerCount, this.heroPick));
+    $('#trained-title').addEventListener('click', () => this.cb.onLeave());
   }
 
   hideModal(): void {
@@ -654,13 +685,14 @@ export class Hud {
     }
     const asks = bar.filter((a) => a.t === 'askHelp');
     const pass = bar.find((a) => a.t === 'pass');
-    if (pass) {
+    if (pass || asks.length) {
       const g = group('');
       const label = s.active === this.view.human ? 'Resolve combat' : 'Let it be (continue)';
-      g.append(this.button(pass, s, { primary: true, isDefault: true, label }));
+      if (pass) g.append(this.button(pass, s, { primary: true, isDefault: true, label }));
       if (asks.length) {
         const toggle = document.createElement('button');
         toggle.type = 'button';
+        if (!this.helpMenuOpen) toggle.dataset.askHelp = '';
         toggle.textContent = this.helpMenuOpen ? 'Close' : 'Ask for help…';
         toggle.addEventListener('click', () => {
           this.helpMenuOpen = !this.helpMenuOpen;

@@ -545,6 +545,12 @@ test('small screens cut off no name, total or instruction', async ({ page }) => 
   await page.waitForFunction(() => !!window.__THREE_GAME_TEST_HOOKS__);
   for (const [width, height] of [[320, 568], [360, 640], [667, 375]]) {
     await page.setViewportSize({ width, height });
+    await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('title'));
+    for (const id of ['#start-btn', '#tutorial-btn', '#settings-btn']) {
+      const box = (await page.locator(id).boundingBox())!;
+      expect(box.x, `${id} at ${width}`).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width, `${id} at ${width}`).toBeLessThanOrEqual(width);
+    }
     for (const state of ['main', 'combat', 'showdown']) {
       await page.evaluate((s) => window.__THREE_GAME_TEST_HOOKS__!.setState(s), state);
       await expect
@@ -558,4 +564,72 @@ test('small screens cut off no name, total or instruction', async ({ page }) => 
         .toEqual([]);
     }
   }
+});
+
+test('Training Day can be finished with real clicks, and the note never covers its target', async ({ page }, info) => {
+  test.setTimeout(120_000);
+  const errors = watchErrors(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' }); // the note jumps to its place instead of gliding
+  await page.goto('/?fast&seed=5');
+  await page.locator('#tutorial-btn').click();
+  const step = () => page.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__!.tutorial);
+  const seen: string[] = [];
+  for (let i = 0; i < 400; i++) {
+    // one reading for all of it: rivals act between two calls, and a step would slip past unrecorded
+    const { id, reading, at } = await page.evaluate(() => {
+      const a = document.querySelector<HTMLElement>('#coach')!;
+      const ring = document.querySelector<HTMLElement>('#coach-ring')!;
+      const r = ring.getBoundingClientRect();
+      const n = { x: a.offsetLeft, y: a.offsetTop, w: a.offsetWidth, h: a.offsetHeight };
+      return {
+        id: window.__THREE_GAME_DIAGNOSTICS__!.tutorial,
+        reading: !a.hidden && !!a.querySelector('[data-default]'),
+        at: ring.hidden
+          ? null
+          : {
+              x: r.left + r.width / 2,
+              y: r.top + r.height / 2,
+              apart: n.x >= r.right - 1 || n.x + n.w <= r.left + 1 || n.y >= r.bottom - 1 || n.y + n.h <= r.top + 1,
+              inside: n.x >= 0 && n.y >= 0 && n.x + n.w <= innerWidth && n.y + n.h <= innerHeight,
+            },
+      };
+    });
+    if (id === 'done') break;
+    if (id && !seen.includes(id)) seen.push(id);
+    if (reading) {
+      await page.locator('#coach [data-default]').click();
+      continue;
+    }
+    if (!at) {
+      await page.waitForTimeout(40);
+      continue;
+    }
+    expect(at, `step ${id}`).toMatchObject({ apart: true, inside: true });
+    if (id === 'again') await page.locator('#actions [data-district=ruins]').click();
+    else await page.mouse.click(at.x, at.y);
+    await page.waitForTimeout(120);
+  }
+  expect(await step()).toBe('done');
+  expect(seen).toHaveLength(18);
+  await expect(page.locator('#trained-start')).toBeVisible();
+  await info.attach(`${info.project.name}-trained`, { body: await page.screenshot(), contentType: 'image/png' });
+  await page.locator('#trained-start').click();
+  await expect(page.locator('#modal')).toBeHidden();
+  expect(await step()).toBeNull();
+  await expect(page.locator('.chip')).toHaveCount(4);
+  expect(errors).toEqual([]);
+});
+
+test('the tutorial can be skipped, and restarts from its first step', async ({ page }) => {
+  await page.goto('/?seed=5');
+  await page.locator('#tutorial-btn').click();
+  await page.locator('#coach [data-default]').click();
+  await expect(page.locator('#coach h2')).toHaveText('Gear up');
+  await page.locator('#menu-btn').click();
+  await page.locator('[data-menu=restart]').click();
+  await page.locator('[data-menu=restart]').click();
+  await expect(page.locator('#coach h2')).toHaveText('Training Day');
+  await page.locator('#coach [data-skip]').click();
+  await expect(page.locator('#coach')).toBeHidden();
+  await expect(page.locator('#start-btn')).toBeVisible();
 });
