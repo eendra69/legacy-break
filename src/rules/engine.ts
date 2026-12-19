@@ -309,6 +309,12 @@ function combatHasTag(s: GameState, c: CombatState, tag: string): boolean {
   return c.villains.some((v) => def(s, v.uid).tags?.includes(tag));
 }
 
+/** Lab-Hardened: what this player's Hero ID adds to the current fight (0 when it does not apply). */
+export function labHardened(s: GameState, pid: number): number {
+  const c = s.combat;
+  return c && s.players[pid].origin === 'kph' && combatHasTag(s, c, 'tech') ? s.config.labHardenedBonus : 0;
+}
+
 /** Strength of one hero fighter in the current combat (excludes one-shots). */
 export function fighterStrength(s: GameState, pid: number): number {
   const p = s.players[pid];
@@ -350,7 +356,7 @@ export function fighterStrength(s: GameState, pid: number): number {
     if (unit === 'rescue') t += ad && districtChaos(s, ad) >= 1 ? 3 : 1;
     if (unit === 'recon') t -= 1; // light gear
   }
-  if (p.origin === 'kph' && c && combatHasTag(s, c, 'tech')) t += s.config.labHardenedBonus; // Lab-Hardened
+  t += labHardened(s, pid);
   t += p.side === 'hero' ? 1 : -1;
   return t;
 }

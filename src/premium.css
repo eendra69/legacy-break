@@ -145,8 +145,13 @@
   text-shadow: none;
 }
 
-#combat .surge {
+#combat .vs .surge,
+#combat .lab {
   color: #86ffb6;
+}
+
+#combat .lab {
+  white-space: nowrap;
 }
 
 /* who is ahead, at a glance */
@@ -1005,4 +1010,15 @@
   margin: -2px 0 8px;
   font-size: 11.5px;
   color: #ffd766;
+}
+
+/* the change chip lands on the portrait, never on the total it explains */
+:is([data-layout="wide"], [data-layout="short"]) #combat .hero .beat {
+  right: auto;
+  left: 0;
+}
+
+:is([data-layout="wide"], [data-layout="short"]) #combat .villain .beat {
+  right: 0;
+  left: auto;
 }

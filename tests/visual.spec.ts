@@ -148,6 +148,14 @@ test('combat state shows both totals and a district can be chosen on the table',
   await expect(page.locator('[data-testid=hero-total]')).toHaveText(/\d+/);
   await expect(page.locator('[data-testid=villain-total]')).toHaveText(/\d+/);
   await expect(page.locator('#combat .notoriety')).toHaveText('Notoriety +4');
+  // Lab-Hardened shows itself while it counts: Static Queen is Tech, so only an HOC Experiment gets the marker
+  await expect(page.locator('#combat .lab')).toHaveCount(0);
+  await page.evaluate(() => {
+    const { game } = (window as any).__LB__;
+    game.state.players[0].origin = 'kph';
+    game.refresh();
+  });
+  await expect(page.locator('#combat .lab')).toHaveText('Lab-Hardened +1');
   void box;
   expect(errors).toEqual([]);
 });

@@ -1,4 +1,4 @@
-import { DISTRICT_INFO, combatTreasures, def, heroTotal, notorietyBonus, spotlightHolder, surgeReady, villainTotal } from '../rules/engine';
+import { DISTRICT_INFO, combatTreasures, def, heroTotal, notorietyBonus, spotlightHolder, labHardened, surgeReady, villainTotal } from '../rules/engine';
 import { ORIGINS } from '../rules/origins';
 import type { Action, GameState } from '../rules/types';
 import { cardBack, cardFace, cardFaceUrl, cardPicture, kindLabel } from '../view/cardArt';
@@ -553,6 +553,7 @@ export class Hud {
     const heroes = [s.players[s.active].name, ...(c.helper !== null ? [s.players[c.helper].name] : [])].map(esc).join(' + ');
     const surge = surgeReady(s) && h <= v && v - h <= s.config.surgeMargin;
     const winning = h > v || surge;
+    const lab = [s.active, ...(c.helper !== null ? [c.helper] : [])].reduce((t, pid) => t + labHardened(s, pid), 0);
     this.combat.className = `${c.isShowdown ? 'showdown' : ''} ${winning ? 'winning' : 'losing'}`;
     this.combat.innerHTML = `
       <div class="tug"><i style="width:${Math.round((100 * Math.max(0, h)) / Math.max(1, Math.max(0, h) + v))}%"></i></div>
@@ -566,7 +567,7 @@ export class Hud {
       <div class="combat-foot">${
         c.stage === 'flee'
           ? 'Escape: Action Die 5+ succeeds'
-          : `Loot ${combatTreasures(s)} · tie = loss · waiting on ${c.priority === this.view.human ? 'you' : esc(s.players[c.priority].name)}`
+          : `${lab ? `<b class="lab" title="${esc(ORIGINS.kph.text)}">${esc(ORIGINS.kph.ability)} +${lab}</b> · ` : ''}Loot ${combatTreasures(s)} · tie = loss · waiting on ${c.priority === this.view.human ? 'you' : esc(s.players[c.priority].name)}`
       }</div>`;
     this.beatTotals(h, v, winning);
     if (opening && !this.calm) {
