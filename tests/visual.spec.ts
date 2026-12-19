@@ -147,7 +147,7 @@ test('combat state shows both totals and a district can be chosen on the table',
   await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('combat'));
   await expect(page.locator('[data-testid=hero-total]')).toHaveText(/\d+/);
   await expect(page.locator('[data-testid=villain-total]')).toHaveText(/\d+/);
-  await expect(page.locator('#combat .notoriety')).toHaveText('Notoriety +4');
+  await expect(page.locator('#combat .notoriety')).toHaveText('Notoriety +3');
   // Lab-Hardened shows itself while it counts: Static Queen is Tech, so only an HOC Experiment gets the marker
   await expect(page.locator('#combat .lab')).toHaveCount(0);
   await page.evaluate(() => {
@@ -632,4 +632,93 @@ test('the tutorial can be skipped, and restarts from its first step', async ({ p
   await page.locator('#coach [data-skip]').click();
   await expect(page.locator('#coach')).toBeHidden();
   await expect(page.locator('#start-btn')).toBeVisible();
+});
+
+test.describe('deals', () => {
+  const players = (page: Page) => page.evaluate(() => (window as unknown as { __LB__: { game: { state: { cards: string[]; phase: string; players: { rank: number; hand: number[]; powers: number[]; items: { uid: number; equipped: boolean }[] }[] } } } }).__LB__.game.state);
+  const start = async (page: Page) => {
+    await page.goto('/?fast&seed=7');
+    await page.waitForFunction(() => !!window.__THREE_GAME_TEST_HOOKS__);
+    await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('bargain'));
+  };
+  const pick = (page: Page, k: string, name: string) => page.locator(`#modal [data-k=${k}]`, { has: page.locator(`img[alt="${name}"]`) });
+
+  test('a gift changes hands, and gear, powers and sales are sorted from their windows', async ({ page }) => {
+    const errors = watchErrors(page);
+    await start(page);
+    // trade: give one item away, the rival always takes a gift
+    await page.locator('#actions [data-deal=trade]').click();
+    await expect(page.locator('#modal [data-k=go]')).toBeDisabled();
+    await pick(page, 'mine', 'Tactical Mask').click();
+    await expect(pick(page, 'mine', 'Tactical Mask')).toBeFocused();
+    await page.locator('#modal [data-k=go]').click();
+    await expect(page.locator('#notice')).toHaveText('Kaito takes the deal.');
+    let s = await players(page);
+    expect(s.players[0].items).toHaveLength(3);
+    expect(s.players[1].items).toHaveLength(3);
+    // gear: equip the spare armor; a power needs a second press
+    await page.locator('#actions [data-deal=gear]').click();
+    await pick(page, 'wear', 'Prototype Exo-Armor').click();
+    await page.locator('#modal [data-k=drop]').click();
+    await expect(page.locator('#modal [data-k=drop]')).toContainText('Press again');
+    expect((await players(page)).players[0].powers).toHaveLength(1);
+    await page.locator('#modal [data-k=drop]').click();
+    s = await players(page);
+    expect(s.players[0].powers).toHaveLength(0);
+    expect(s.players[0].items.find((i) => s.cards[i.uid] === 'i_exo')!.equipped).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#modal')).toBeHidden();
+    // sell: the button names the Ranks, and needs 1000 gold
+    await page.locator('#actions [data-deal=sell]').click();
+    const go = page.locator('#modal [data-k=go]');
+    await expect(go).toHaveText('Sell for 1 Rank');
+    while (await page.locator('#modal [data-k=mine][aria-pressed=true]').count()) await page.locator('#modal [data-k=mine][aria-pressed=true]').first().click();
+    await expect(go).toBeDisabled();
+    await pick(page, 'mine', 'Prototype Exo-Armor').click();
+    await pick(page, 'mine', 'Ion Rifle').click();
+    await go.click();
+    s = await players(page);
+    expect(s.players[0].rank).toBe(4);
+    expect(s.players[0].items).toHaveLength(1);
+    expect(errors).toEqual([]);
+  });
+
+  test('a rival names a price for help and takes it', async ({ page }) => {
+    const errors = watchErrors(page);
+    await start(page);
+    await page.locator('#actions [data-district=downtown]').click();
+    await page.locator('#actions [data-ask-help]').click();
+    const less = page.locator('#modal [data-k=less]');
+    while (await less.isEnabled()) await less.click();
+    await page.locator('#modal [data-ask]').click();
+    await expect(page.locator('#notice')).toContainText('They want a reward worth 2 loot cards.');
+    await page.locator('#actions [data-ask-help]').click();
+    await page.locator('#modal [data-k=rival]', { hasText: /Kaito|Mira|Dax/ }).first().click();
+    await expect(page.locator('#modal output')).toContainText('2 of');
+    await page.locator('#modal [data-ask]').click();
+    await expect(page.locator('#notice')).toContainText('joins your fight.');
+    await expect(page.locator('.chip .b.help')).toHaveCount(1);
+    expect(errors).toEqual([]);
+  });
+
+  test("a trap can be sprung in a rival's turn, and the rival waits while you choose", async ({ page }) => {
+    await start(page);
+    await page.evaluate(() => {
+      const g = (window as unknown as { __LB__: { game: { state: any; refresh(): void; schedule(): void } } }).__LB__.game; // eslint-disable-line
+      const s = g.state;
+      const pile = [s.decks.alarm, ...s.players.map((p: { hand: number[] }) => p.hand)].find((q: number[]) => q.some((u) => s.cards[u] === 't_bocor'));
+      s.players[0].hand = [pile.splice(pile.findIndex((u: number) => s.cards[u] === 't_bocor'), 1)[0]];
+      s.active = 1;
+      s.players[1].rank = 4;
+      window.__THREE_GAME_TEST_HOOKS__!.setBotDelay(800);
+      g.refresh();
+      g.schedule();
+    });
+    const card = page.locator('.hand-card.playable');
+    await card.click();
+    await page.waitForTimeout(1500);
+    expect((await players(page)).phase).toBe('main'); // still waiting
+    await page.locator('#card-menu button', { hasText: 'Trap Kaito' }).click();
+    expect((await players(page)).players[1].rank).toBe(3);
+  });
 });

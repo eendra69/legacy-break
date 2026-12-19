@@ -7,7 +7,7 @@ import { createRenderer, resizeRenderer, studioEnvironment } from '../core/Rende
 import { heuristicBot } from '../rules/bots';
 import { CARD_BY_ID } from '../rules/cards';
 import { ORIGINS } from '../rules/origins';
-import { apply, createGame, legalActions, whoActs } from '../rules/engine';
+import { apply, createGame, isLegal, legalActions, whoActs } from '../rules/engine';
 import type { Action, DistrictId, GameState } from '../rules/types';
 import { GameAudio } from '../audio/GameAudio';
 import { loadSettings, PACE } from '../systems/settings';
@@ -230,6 +230,7 @@ export class Game {
     if (a.t === 'kick') this.table.hideDie();
     this.table.sync(this.state, a);
     this.table.onEvents(r.events);
+    for (const e of r.events) if (e.type === 'answer' && e.from === HUMAN && !this.tutorial) this.hud.showAnswer(r.state, e);
     for (const e of r.events) if (e.type === 'reveal' && e.player === HUMAN) this.hud.showReveal(r.state, e.target, e.uid);
     this.audio.onAction(a, a.p === HUMAN);
     if (before !== HUMAN && r.state.active === HUMAN && r.state.phase !== 'gameOver') this.audio.play('yourTurn');
@@ -239,12 +240,14 @@ export class Game {
   }
 
   private humanAction(a: Action): void {
-    if (!this.state || whoActs(this.state) !== HUMAN || this.halted) return;
+    if (!this.state || this.halted || !isLegal(this.state, a)) return;
+    if (this.tutorial && !this.legalForHuman().some((x) => JSON.stringify(x) === JSON.stringify(a))) return;
     this.dispatch(a);
   }
 
   private legalForHuman(): Action[] {
-    if (!this.state || whoActs(this.state) !== HUMAN) return [];
+    // a few cards may be played in a rival's turn too; the lesson keeps to its own steps
+    if (!this.state || (this.tutorial && whoActs(this.state) !== HUMAN)) return [];
     const acts = legalActions(this.state, HUMAN);
     return this.tutorial ? this.tutorial.open(this.state, acts) : acts;
   }
@@ -252,7 +255,7 @@ export class Game {
   private refresh(finaleMs = 0): void {
     if (!this.state) return;
     const legal = this.legalForHuman();
-    this.hud.render({ state: this.state, human: HUMAN, legal, waitingOn: whoActs(this.state), heroes: this.heroes, finaleMs });
+    this.hud.render({ state: this.state, human: HUMAN, legal, waitingOn: whoActs(this.state), heroes: this.heroes, finaleMs, guided: !!this.tutorial });
     this.table.setDistrictChoice(legal.some((a) => a.t === 'kick' && a.district));
     if (this.tutorial?.step) this.coach.show(this.tutorial.step, this.tutorial.index, this.tutorial.reading, this.state);
     else this.coach.hide();
@@ -281,6 +284,7 @@ export class Game {
     }
     const quick = s.phase === 'combat' && s.combat!.stage === 'fight';
     this.timer = window.setTimeout(() => {
+      if (this.hud.deciding) return this.schedule(); // the player is about to answer with a card
       if (this.state) this.dispatch(this.tutorial ? tutorialBot(this.state, pid) : heuristicBot(this.state, pid));
     }, quick ? wait * 0.5 : wait);
   }
@@ -427,7 +431,7 @@ export class Game {
           this.hud.hideModal();
           this.table.sync(s, null);
           if (name === 'combat') {
-            s.players[HUMAN].rank = 4; // shows Notoriety (+4) in the combat panel
+            s.players[HUMAN].rank = 4; // shows Notoriety (+3) in the combat panel
             const i = s.decks.alarm.findIndex((u) => s.cards[u] === 'v_static');
             if (i >= 0) s.decks.alarm.push(s.decks.alarm.splice(i, 1)[0]);
             this.dispatch({ t: 'kick', p: HUMAN, district: 'downtown' });
@@ -471,6 +475,28 @@ export class Game {
           this.hud.hideModal();
           this.table.sync(s, null);
           this.dispatch({ t: 'kick', p: HUMAN, district: 'downtown' });
+        } else if (name === 'bargain') {
+          // Gear on the table on both sides, and enough gold for a Rank: every deal window has something to show.
+          const s = this.newState(4);
+          s.active = HUMAN;
+          s.players[HUMAN].rank = 3;
+          const take = (id: string): number => {
+            const pile = [s.decks.arsenal, s.decks.alarm, ...s.players.map((p) => p.hand)].find((q) => q.some((u) => s.cards[u] === id))!;
+            return pile.splice(pile.findIndex((u) => s.cards[u] === id), 1)[0];
+          };
+          const put = (pid: number, id: string, equipped = true) => s.players[pid].items.push({ uid: take(id), equipped });
+          put(HUMAN, 'i_topeng');
+          put(HUMAN, 'i_kevlar');
+          put(HUMAN, 'i_exo', false);
+          put(HUMAN, 'i_ion');
+          put(1, 'i_helm');
+          put(1, 'i_boots');
+          put(2, 'i_gauntlet');
+          s.players[HUMAN].powers.push(take('p_kilat'));
+          s.decks.alarm.push(take('v_kaiju')); // the next call needs help
+          this.state = s;
+          this.hud.hideModal();
+          this.table.sync(s, null);
         } else if (name === 'scout') {
           // The human has a Recon Unit and no ally: Scout Ahead shows 2 calls.
           const s = this.newState(4);

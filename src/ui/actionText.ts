@@ -8,6 +8,14 @@ export function actionLabel(s: GameState, a: Action): string {
   switch (a.t) {
     case 'playItem':
       return 'Put on the table';
+    case 'unequip':
+      return `Put away ${card(a.uid)}`;
+    case 'drop':
+      return `Give up ${card(a.uid)}`;
+    case 'trade':
+      return 'Offer the trade';
+    case 'answerTrade':
+      return a.accept ? 'Accept' : 'Refuse';
     case 'equip':
       return `Equip ${card(a.uid)}`;
     case 'playUnit':
@@ -17,7 +25,7 @@ export function actionLabel(s: GameState, a: Action): string {
     case 'playAlly':
       return 'Recruit ally';
     case 'flipSide':
-      return s.players[a.p].side === 'hero' ? 'Switch to Secret Identity' : 'Switch to Hero Mode';
+      return s.players[a.p].side === 'hero' ? 'Secret Identity' : 'Hero Mode';
     case 'sell': {
       const gold = a.uids.reduce((t, u) => t + (def(s, u).gold ?? 0), 0);
       return `Sell ${a.uids.length} item${a.uids.length === 1 ? '' : 's'} (${gold} gold) → +1 Rank`;
@@ -49,7 +57,7 @@ export function actionLabel(s: GameState, a: Action): string {
       return 'Continue';
     case 'flee':
       if (a.method === 'roll') return 'Roll the Action Die to escape';
-      if (a.method === 'sacrifice') return `Sacrifice ${card(s.players[a.p].ally!)}`;
+      if (a.method === 'sacrifice') return `Sacrifice ${card(s.players[a.p].ally!)}${a.saveHelper ? `, save ${s.players[s.combat!.helper!].name} too` : ''}`;
       return `Use ${card(a.uid!)}`;
     case 'peekPick':
       return `Answer: ${card(a.uid)}`;

@@ -5,12 +5,14 @@ import {
   def,
   districtChaos,
   fighterStrength,
+  handCapacity,
   heroTotal,
+  isLegal,
   legalActions,
   spotlightHolder,
   villainTotal,
 } from './engine';
-import type { Action, DistrictId, GameState } from './types';
+import type { Action, DistrictId, GameState, PlayerState } from './types';
 
 export type Bot = (s: GameState, pid: number) => Action;
 
@@ -34,9 +36,119 @@ function itemBonus(s: GameState, uid: number): number {
   return def(s, uid).bonus ?? 0;
 }
 
+// ---------------------------------------------------------------- bargaining
+
+/** What a set of table items is worth to a player: the best gear they can wear, plus a little for resale. */
+function gearWorth(s: GameState, p: PlayerState, uids: number[]): number {
+  const value = (u: number) => {
+    const d = def(s, u);
+    return (d.bonus ?? 0) + (d.fleeBonus ?? 0) * 0.35 + (d.vsTagBonus?.bonus ?? 0) * 0.35;
+  };
+  const inSlot = (slot: string) => uids.filter((u) => (def(s, u).slot ?? 'none') === slot).map(value).sort((a, b) => b - a);
+  let t = inSlot('none').reduce((x, y) => x + y, 0);
+  for (const slot of ['head', 'body', 'feet']) t += inSlot(slot)[0] ?? 0;
+  const cap = handCapacity(s, p);
+  const ones = inSlot('hand1');
+  const sum = (n: number) => ones.slice(0, n).reduce((x, y) => x + y, 0);
+  t += Math.max(sum(cap), (inSlot('hand2')[0] ?? 0) + sum(cap - 2));
+  return t + uids.reduce((x, u) => x + (def(s, u).gold ?? 0), 0) * 0.0015;
+}
+
+function swapGain(s: GameState, pid: number, gives: number[], gets: number[]): number {
+  const p = s.players[pid];
+  const now = p.items.map((i) => i.uid);
+  return gearWorth(s, p, [...now.filter((u) => !gives.includes(u)), ...gets]) - gearWorth(s, p, now);
+}
+
+/** Would `to` take this trade? A gift always; a swap that helps them, and does not feed a rival close to winning. */
+function likesTrade(s: GameState, from: number, to: number, give: number[], get: number[]): boolean {
+  if (get.length === 0) return give.length > 0;
+  const mine = swapGain(s, to, get, give);
+  const theirs = swapGain(s, from, give, get);
+  const lead = s.players[from].rank - s.players[to].rank;
+  const fear = s.players[from].rank >= s.config.maxRank - 2 ? 1.5 : lead > 1 ? 0.8 : 0.25;
+  return mine >= 0.3 && mine >= theirs * fear;
+}
+
+/** A reward in loot cards: an item counts for what it adds to the helper's own gear. */
+function rewardWorth(s: GameState, to: number, share: number, items: number[]): number {
+  return share + (items.length ? Math.max(0.5, swapGain(s, to, [], items)) / 1.5 : 0);
+}
+
+/** Loot cards a helper asks for. A rival well ahead pays more: one card per Rank of lead beyond the first. */
+function helpPrice(s: GameState, to: number): number {
+  return 1 + Math.max(0, s.players[s.active].rank - s.players[to].rank - 1);
+}
+
+/** Winning this fight would bring the active player to the top: nobody sane helps. */
+function helpIsMad(s: GameState): boolean {
+  const c = s.combat!;
+  const gain = c.villains.reduce((t, v) => t + (def(s, v.uid).ranksGranted ?? 1), 0);
+  return c.isShowdown || s.players[s.active].rank + gain >= s.config.maxRank;
+}
+
+/** Ask the strongest rival who can turn this fight and whose price we can pay. */
+function askForHelp(s: GameState, pid: number): Action | null {
+  if (helpIsMad(s)) return null;
+  const c = s.combat!;
+  const gap = 1 - margin(s);
+  const total = combatTreasures(s);
+  // a Rank is worth a modest piece of gear, the least missed first
+  const loss = (u: number) => -swapGain(s, pid, [u], []);
+  const spare = s.players[pid].items.map((i) => i.uid).filter((u) => loss(u) <= 2.5).sort((a, b) => loss(a) - loss(b));
+  const able = s.players
+    .filter((o) => o.id !== pid && !o.ko && fighterStrength(s, o.id) >= gap - 3) // they may add a card of their own
+    .sort((a, b) => fighterStrength(s, b.id) - fighterStrength(s, a.id));
+  for (const o of able) {
+    const before = c.asked.filter((id) => id === o.id).length;
+    // a person may hold out for more once; a bot's price is known
+    if (before >= (o.isBot ? 1 : 2)) continue;
+    const price = helpPrice(s, o.id) + before;
+    const share = before ? total : Math.min(total, Math.max(price, Math.ceil(total / 2)));
+    const items: number[] = [];
+    for (const u of spare) {
+      if (rewardWorth(s, o.id, share, items) >= price) break;
+      items.push(u);
+    }
+    if (rewardWorth(s, o.id, share, items) < price) continue;
+    const a: Action = { t: 'askHelp', p: pid, target: o.id, share, ...(items.length && { items }) };
+    if (isLegal(s, a)) return a;
+  }
+  return null;
+}
+
+/** One swap a turn at most: something we do not wear for something we would. */
+function offerTrade(s: GameState, pid: number): Action | null {
+  if (s.tradesOffered > 0) return null;
+  let best: { a: Action; gain: number } | null = null;
+  for (const o of s.players) {
+    if (o.id === pid || o.ko || (!o.isBot && coin(s, pid, 77) < 0.5)) continue; // do not pester the person
+    for (const mine of s.players[pid].items) {
+      for (const theirs of o.items) {
+        const gain = swapGain(s, pid, [mine.uid], [theirs.uid]);
+        if (gain < 1 || (best && gain <= best.gain) || !likesTrade(s, pid, o.id, [mine.uid], [theirs.uid])) continue;
+        best = { a: { t: 'trade', p: pid, target: o.id, give: [mine.uid], get: [theirs.uid] }, gain };
+      }
+    }
+  }
+  return best && isLegal(s, best.a) ? best.a : null;
+}
+
+/** Powers to give up for a better one in hand that does not fit under our Rank. */
+function makeRoom(s: GameState, p: PlayerState): number | null {
+  const rank = (u: number) => def(s, u).rank ?? 0;
+  const worth = (u: number) => itemBonus(s, u) + (def(s, u).fleeBonus ?? 0) * 0.35 + (def(s, u).vsTagBonus?.bonus ?? 0) * 0.35;
+  const used = p.powers.reduce((t, u) => t + rank(u), 0);
+  for (const uid of p.hand) {
+    if (def(s, uid).kind !== 'power') continue;
+    for (const old of p.powers) if (used - rank(old) + rank(uid) <= p.rank && used + rank(uid) > p.rank && worth(uid) > worth(old)) return old;
+  }
+  return null;
+}
+
 /**
- * Heuristic bot v1: builds its hero, fights when it can win, asks for help,
- * and sabotages players close to winning.
+ * Heuristic bot v2: builds its hero, fights when it can win, bargains for help,
+ * swaps spare gear, and sabotages players close to winning.
  */
 export const heuristicBot: Bot = (s, pid) => {
   const acts = legalActions(s, pid);
@@ -63,15 +175,16 @@ export const heuristicBot: Bot = (s, pid) => {
   }
 
   if (s.phase === 'helpRequest') {
-    const c = s.combat!;
-    const share = s.help!.share;
-    const gain = c.villains.reduce((t, v) => t + (def(s, v.uid).ranksGranted ?? 1), 0);
-    const active = s.players[s.active];
-    const safe = !c.isShowdown && active.rank + gain < s.config.maxRank;
-    // A rival well ahead must pay more: one loot card more per Rank of lead beyond the first.
-    const lead = active.rank - p.rank;
-    const price = 1 + Math.max(0, lead - 1);
-    return find((a) => a.t === 'answerHelp' && a.accept === (safe && share >= price))!;
+    const h = s.help!;
+    if (helpIsMad(s)) return { t: 'answerHelp', p: pid, accept: false };
+    const price = helpPrice(s, pid);
+    if (rewardWorth(s, pid, h.share, h.items) >= price) return { t: 'answerHelp', p: pid, accept: true };
+    return { t: 'answerHelp', p: pid, accept: false, want: price };
+  }
+
+  if (s.phase === 'tradeRequest') {
+    const t = s.trade!;
+    return { t: 'answerTrade', p: pid, accept: likesTrade(s, t.from, pid, t.give, t.get) };
   }
 
   if (s.phase === 'combat' && s.combat!.stage === 'flee') {
@@ -94,22 +207,12 @@ export const heuristicBot: Bot = (s, pid) => {
       if (m > 0) return pass;
       // Cheapest hero-side card that turns the fight.
       const boosts = acts
-        .filter((a) => (a.t === 'oneshot' && a.side === 'heroes') || a.t === 'playAlly')
+        .filter((a) => (a.t === 'oneshot' && a.side === 'heroes') || a.t === 'playAlly' || (a.t === 'enhance' && (def(s, a.uid).enhance ?? 0) < 0))
         .map((a) => ({ a, m: margin(after(s, a)), cost: cardValue(s, (a as { uid: number }).uid) }))
         .filter((x) => x.m > 0)
         .sort((x, y) => x.cost - y.cost);
       if (boosts.length) return boosts[0].a;
-      if (pid === s.active) {
-        const asks = acts.filter((a): a is Extract<Action, { t: 'askHelp' }> => a.t === 'askHelp');
-        if (asks.length) {
-          const half = Math.ceil(combatTreasures(s) / 2);
-          const best = [...new Set(asks.map((a) => a.target))].sort(
-            (x, y) => fighterStrength(s, y) - fighterStrength(s, x),
-          )[0];
-          const offer = asks.find((a) => a.target === best && a.share === Math.max(1, half)) ?? asks.find((a) => a.target === best)!;
-          return offer;
-        }
-      }
+      if (pid === s.active && c.helper === null) return askForHelp(s, pid) ?? pass;
       return pass;
     }
     // Opponent: sabotage when the hero is winning and is a threat.
@@ -124,25 +227,23 @@ export const heuristicBot: Bot = (s, pid) => {
       coin(s, pid, c.oneshots.length + c.villains.length) < 0.25;
     if (!threat) return pass;
     const sabotage = acts
-      .filter((a) => a.t === 'enhance' || a.t === 'wandering' || (a.t === 'oneshot' && a.side === 'villains'))
+      .filter((a) => a.t === 'enhance' || a.t === 'wandering' || (a.t === 'oneshot' && a.side === 'villains') || (a.t === 'trap' && a.target === s.active))
       .filter((a) => !(a.t === 'enhance' && (def(s, a.uid).enhance ?? 0) < 0))
       .map((a) => ({ a, m: margin(after(s, a)), cost: cardValue(s, (a as { uid: number }).uid) }))
       .sort((x, y) => (x.m <= 0 ? 0 : 1) - (y.m <= 0 ? 0 : 1) || x.cost - y.cost);
     if (sabotage.length && sabotage[0].m <= 0) return sabotage[0].a;
+    // no single card is enough: start with the heaviest if our cards together turn it
+    const heaviest = new Map<number, { a: Action; hit: number }>();
+    for (const x of sabotage) {
+      const uid = (x.a as { uid: number }).uid;
+      if (m - x.m > (heaviest.get(uid)?.hit ?? 0)) heaviest.set(uid, { a: x.a, hit: m - x.m });
+    }
+    const hits = [...heaviest.values()].sort((x, y) => y.hit - x.hit);
+    if (hits.reduce((t, x) => t + x.hit, 0) >= m && (c.isShowdown || active.rank >= s.config.maxRank - 3)) return hits[0].a;
     return pass;
   }
 
-  if (s.phase === 'troubleOrLoot') {
-    const fights = acts
-      .filter((a) => a.t === 'fightFromHand')
-      .map((a) => ({ a, m: margin(after(s, a)) }))
-      .filter((x) => x.m >= 3)
-      .sort((x, y) => y.m - x.m);
-    if (fights.length) return fights[0].a;
-    return find((a) => a.t === 'loot')!;
-  }
-
-  // main / postTurn: build the hero, then kick or end the turn.
+  // between fights: build the hero first, whatever the phase.
   // Vox: hand the Media Spotlight to the strongest rival in reach.
   const pass = acts
     .filter((a) => a.t === 'passSpotlight')
@@ -154,6 +255,8 @@ export const heuristicBot: Bot = (s, pid) => {
     .filter((a) => a.t === 'playPower')
     .sort((x, y) => itemBonus(s, (y as { uid: number }).uid) - itemBonus(s, (x as { uid: number }).uid))[0];
   if (power) return power;
+  const old = makeRoom(s, p);
+  if (old !== null) return { t: 'drop', p: pid, uid: old };
   const ally = acts.find(
     (a) => a.t === 'playAlly' && (p.ally === null || itemBonus(s, a.uid) > itemBonus(s, p.ally) + 0),
   );
@@ -187,6 +290,19 @@ export const heuristicBot: Bot = (s, pid) => {
     const trap = find((a) => a.t === 'trap' && a.target === leader.id);
     if (trap) return trap;
   }
+  const trade = offerTrade(s, pid);
+  if (trade) return trade;
+
+  if (s.phase === 'troubleOrLoot') {
+    const fights = acts
+      .filter((a) => a.t === 'fightFromHand')
+      .map((a) => ({ a, m: margin(after(s, a)) }))
+      .filter((x) => x.m >= 3)
+      .sort((x, y) => y.m - x.m);
+    if (fights.length) return fights[0].a;
+    return find((a) => a.t === 'loot')!;
+  }
+
   const kicks = acts.filter((a): a is Extract<Action, { t: 'kick' }> => a.t === 'kick');
   if (kicks.length > 1) {
     let base = p.rank + (p.side === 'hero' ? 1 : -1);
@@ -212,6 +328,15 @@ export function makeRandomBot(seed: number): Bot {
   };
   return (s, pid) => {
     const acts = legalActions(s, pid);
+    // free combinations are not listed: try a random trade or an item on top of the reward now and then
+    if (next() < 0.25) {
+      const pick = (uids: number[]) => uids.filter(() => next() < 0.4);
+      const items = (id: number) => s.players[id].items.map((i) => i.uid);
+      const target = Math.floor(next() * s.players.length);
+      const ask = acts.find((a) => a.t === 'askHelp');
+      const odd: Action = ask ? { ...ask, items: pick(items(pid)) } as Action : { t: 'trade', p: pid, target, give: pick(items(pid)), get: pick(items(target)) };
+      if (isLegal(s, odd)) return odd;
+    }
     const weights = acts.map((a) => (['pass', 'kick', 'endTurn', 'loot', 'answerHelp', 'flee'].includes(a.t) ? 4 : 1));
     let r = next() * weights.reduce((t, w) => t + w, 0);
     for (let i = 0; i < acts.length; i++) {

@@ -84,7 +84,7 @@ export const STEPS: Step[] = [
     id: 'help',
     title: 'Ask for help',
     text: (s) => `Mira threw a Flash Grenade for the villain: ${heroTotal(s)} against ${villainTotal(s)}. Ask Kaito to join, and offer 2 of the 3 loot cards.`,
-    target: { sel: '#actions .help button, #actions [data-ask-help]' },
+    target: { sel: '#modal [data-ask], #actions [data-ask-help]' },
     allow: (_, a) => a.t === 'askHelp' && a.target === KAITO && a.share === 2,
     done: (s) => s.combat!.helper === KAITO,
   },

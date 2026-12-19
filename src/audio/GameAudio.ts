@@ -18,6 +18,9 @@ const DUCK: Partial<Record<CueName, number>> = { win: 0.9, loss: 0.9, ko: 1, bos
 const ACTION_CUE: Partial<Record<Action['t'], CueName>> = {
   playItem: 'gear',
   equip: 'gear',
+  unequip: 'gear',
+  drop: 'flip',
+  trade: 'radio',
   playUnit: 'team',
   playPower: 'power',
   playAlly: 'team',
@@ -114,7 +117,7 @@ export class GameAudio {
 
   /** The sound of a move itself; what it causes is cued by the table, in time with the animation. */
   onAction(a: Action, own: boolean): void {
-    const cue = a.t === 'answerHelp' ? (a.accept ? 'yes' : 'no') : ACTION_CUE[a.t];
+    const cue = a.t === 'answerHelp' || a.t === 'answerTrade' ? (a.accept ? 'yes' : 'no') : ACTION_CUE[a.t];
     if (cue) this.play(cue, own ? 1 : 0.6);
   }
 

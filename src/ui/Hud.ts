@@ -1,9 +1,10 @@
 import { DISTRICT_INFO, combatTreasures, def, heroTotal, notorietyBonus, spotlightHolder, labHardened, surgeReady, villainTotal } from '../rules/engine';
 import { ORIGINS } from '../rules/origins';
-import type { Action, GameState } from '../rules/types';
+import type { Action, GameEvent, GameState } from '../rules/types';
 import { cardBack, cardFace, cardFaceUrl, cardPicture, kindLabel } from '../view/cardArt';
 import { HERO_BY_ID, HEROES, heroUrl, type HeroLook, type HeroPick } from '../view/heroes';
 import { actionHandCard, actionLabel } from './actionText';
+import { Deal, dealKinds, type DealKind } from './Deal';
 
 export interface HudView {
   /** Wait this long before the result window opens (the table plays the finale). */
@@ -13,6 +14,8 @@ export interface HudView {
   legal: Action[];
   waitingOn: number | null;
   heroes: HeroPick[];
+  /** Training Day: only the moves of the lesson. */
+  guided?: boolean;
 }
 
 export interface HudCallbacks {
@@ -104,7 +107,8 @@ export class Hud {
   private toastTimer = 0;
   private openCard: number | null = null;
   private openChip: number | null = null;
-  private helpMenuOpen = false;
+  private readonly deal: Deal;
+  private noticeTimer = 0;
   private playerCount = 4;
   private calm = false;
   /** Last totals shown in the combat panel, and the beats still playing on them. */
@@ -117,7 +121,13 @@ export class Hud {
     return uid === undefined ? null : (this.view.state?.cards[Number(uid)] ?? null);
   }
 
+  /** The player is choosing what to do with a card: rivals wait. */
+  get deciding(): boolean {
+    return this.openCard !== null && this.view.legal.some((a) => actionHandCard(this.view.state!, a) === this.openCard);
+  }
+
   constructor(private readonly cb: HudCallbacks) {
+    this.deal = new Deal(this.modal, (a) => this.cb.onAction(a), () => this.render(this.view));
     $('#log-toggle').addEventListener('click', () => this.logPanel.classList.toggle('open'));
     document.addEventListener('pointerdown', (e) => {
       const t = e.target as HTMLElement;
@@ -136,6 +146,7 @@ export class Hud {
       if (e.key === 'Escape' && !e.repeat) {
         e.preventDefault(); // or the browser closes the menu with the same key press
         if (this.openCard !== null) this.closeMenu();
+        else if (this.deal.open) this.deal.close();
         else this.cb.onMenu();
       }
       if (e.key === ' ') {
@@ -171,7 +182,7 @@ export class Hud {
     this.totals = null;
     this.beats = {};
     this.revealedCombat = -1;
-    this.helpMenuOpen = false;
+    this.deal.reset();
     for (const el of [this.players, this.banner, this.actions, this.hand, this.logList]) el.replaceChildren();
     for (const id of ['rift-reveal', 'reveal-toast']) document.getElementById(id)?.classList.remove('show');
   }
@@ -358,6 +369,7 @@ export class Hud {
 
   hideModal(): void {
     this.modal.hidden = true;
+    this.modal.className = 'modal';
     this.modal.innerHTML = '';
   }
 
@@ -468,7 +480,8 @@ export class Hud {
       <div class="modal-card">
         <p class="kicker">Request for help</p>
         <h2>${esc(from.name)} asks you to join the fight</h2>
-        <p class="lede">Heroes ${heroTotal(s)} vs villains ${villainTotal(s)}. Reward: <b>${h.share}</b> of ${combatTreasures(s)} loot cards (you pick first). You do not gain a Rank.</p>
+        <p class="lede">Heroes ${heroTotal(s)} vs villains ${villainTotal(s)}. Reward if you win: <b>${h.share}</b> of ${combatTreasures(s)} loot cards${h.items.length ? ' and the gear below' : ''}. You do not gain a Rank.</p>
+        ${h.items.length ? `<div class="deal-cards">${h.items.map((u) => this.openCardTile(s, u)).join('')}</div>` : ''}
         <div class="row">
           <button type="button" class="primary" data-help="1">Help</button>
           <button type="button" data-help="0" data-default>Refuse</button>
@@ -480,6 +493,52 @@ export class Hud {
         if (a) this.cb.onAction(a);
       }),
     );
+  }
+
+  /** A card to read (hold it to see it large), not to pick. */
+  private openCardTile(s: GameState, uid: number): string {
+    const d = def(s, uid);
+    return `<div class="loot-card" data-uid="${uid}" title="${esc(`${d.name}: ${d.text}`)}"><img alt="${esc(d.name)}" src="${cardFaceUrl(d.id)}" draggable="false"></div>`;
+  }
+
+  private showTradeRequest(s: GameState): void {
+    const t = s.trade!;
+    const from = esc(s.players[t.from].name);
+    const side = (title: string, uids: number[]) => `<h3>${title}</h3><div class="deal-cards">${uids.map((u) => this.openCardTile(s, u)).join('') || '<p class="hint">Nothing.</p>'}</div>`;
+    this.modal.hidden = false;
+    this.modal.className = 'modal deal';
+    this.modal.innerHTML = `
+      <div class="modal-card">
+        <p class="kicker">Trade offer</p>
+        <h2>${from} wants to swap items</h2>
+        ${side('You get', t.give)}
+        ${side(`${from} gets`, t.get)}
+        <div class="row">
+          <button type="button" class="primary" data-trade="1">Accept</button>
+          <button type="button" data-trade="0" data-default>Refuse</button>
+        </div>
+      </div>`;
+    this.modal.querySelectorAll<HTMLButtonElement>('[data-trade]').forEach((b) =>
+      b.addEventListener('click', () => this.cb.onAction({ t: 'answerTrade', p: this.view.human, accept: b.dataset.trade === '1' })),
+    );
+  }
+
+  /** A rival's answer to the player's offer, shown for a few seconds. */
+  showAnswer(s: GameState, e: Extract<GameEvent, { type: 'answer' }>): void {
+    const name = s.players[e.to].name;
+    if (e.what === 'help' && !e.accept) this.deal.refused(e.to, e.want);
+    let el = document.getElementById('notice');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'notice';
+      el.setAttribute('role', 'status');
+      $('#ui').append(el);
+    }
+    const price = e.want ? ` They want a reward worth ${e.want} loot card${e.want === 1 ? '' : 's'}.` : '';
+    el.textContent = e.what === 'trade' ? `${name} ${e.accept ? 'takes the deal.' : 'turns the trade down.'}` : `${name} ${e.accept ? 'joins your fight.' : `will not help.${price}`}`;
+    el.className = `show ${e.accept ? 'yes' : 'no'}`;
+    window.clearTimeout(this.noticeTimer);
+    this.noticeTimer = window.setTimeout(() => el!.classList.remove('show'), 3800);
   }
 
   // ------------------------------------------------------------ render
@@ -494,7 +553,10 @@ export class Hud {
     else if (s.phase === 'helpRequest' && s.help!.to === view.human) this.showHelpRequest(s);
     else if (s.phase === 'looting' && s.loot!.queue[0] === view.human) this.showLootPick(s);
     else if (s.phase === 'peek' && s.active === view.human) this.showPeek(s);
-    else if (!this.modal.classList.contains('title')) this.hideModal();
+    else if (s.phase === 'tradeRequest' && s.trade!.to === view.human) this.showTradeRequest(s);
+    else if (!this.modal.classList.contains('title')) {
+      if (!this.deal.render(this.dealView(s))) this.hideModal();
+    }
     this.renderPlayers(s);
     this.renderBanner(s);
     this.renderCombat(s);
@@ -643,6 +705,7 @@ export class Hud {
     b.type = 'button';
     b.textContent = opts.label ?? actionLabel(s, a);
     b.dataset.action = a.t;
+    if (a.t === 'flipSide') b.title = s.players[a.p].side === 'hero' ? 'Switch sides: weaker in a fight, easier to escape' : 'Switch sides: stronger in a fight';
     if (opts.primary) b.classList.add('primary');
     if (opts.isDefault) b.dataset.default = '';
     if (a.t === 'kick' && a.district) {
@@ -651,6 +714,20 @@ export class Hud {
       b.addEventListener('pointerleave', () => this.cb.onDistrictHover(null));
     }
     b.addEventListener('click', () => this.cb.onAction(a));
+    return b;
+  }
+
+  private dealView(s: GameState) {
+    return { state: s, human: this.view.human, legal: this.view.legal, guided: !!this.view.guided };
+  }
+
+  private dealButton(kind: DealKind, label: string): HTMLButtonElement {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.dataset.deal = kind;
+    if (kind === 'help' && !this.deal.open) b.dataset.askHelp = '';
+    b.addEventListener('click', () => this.deal.show(kind));
     return b;
   }
 
@@ -683,28 +760,15 @@ export class Hud {
       const g = group('Escape');
       flee.forEach((a) => g.append(this.button(a, s, { primary: a.method === 'roll', isDefault: a.method === 'roll' })));
     }
-    const asks = bar.filter((a) => a.t === 'askHelp');
+    const deals = dealKinds(this.dealView(s));
+    const asks = deals.includes('help');
     const pass = bar.find((a) => a.t === 'pass');
-    if (pass || asks.length) {
+    if (pass || asks) {
       const g = group('');
       const label = s.active === this.view.human ? 'Resolve combat' : 'Let it be (continue)';
       if (pass) g.append(this.button(pass, s, { primary: true, isDefault: true, label }));
-      if (asks.length) {
-        const toggle = document.createElement('button');
-        toggle.type = 'button';
-        if (!this.helpMenuOpen) toggle.dataset.askHelp = '';
-        toggle.textContent = this.helpMenuOpen ? 'Close' : 'Ask for help…';
-        toggle.addEventListener('click', () => {
-          this.helpMenuOpen = !this.helpMenuOpen;
-          this.renderActions(s);
-        });
-        g.append(toggle);
-        if (this.helpMenuOpen) {
-          const hg = group('Ask for help · reward in loot cards', 'help');
-          asks.forEach((a) => hg.append(this.button(a, s)));
-        }
-      }
-    } else this.helpMenuOpen = false;
+      if (asks) g.append(this.dealButton('help', 'Ask for help…'));
+    }
     const loot = bar.find((a) => a.t === 'loot');
     if (loot) {
       const g = group('');
@@ -716,9 +780,12 @@ export class Hud {
         g.append(hint);
       }
     }
-    const misc = bar.filter((a) => ['equip', 'flipSide', 'sell', 'scan', 'passSpotlight'].includes(a.t));
-    if (misc.length) {
+    const misc = bar.filter((a) => ['flipSide', 'scan', 'passSpotlight'].includes(a.t));
+    const unused = s.players[this.view.human].items.filter((i) => !i.equipped).length;
+    const open = { gear: `Gear${unused ? ` (${unused} unused)` : ''}…`, trade: 'Trade…', sell: 'Sell…' } as const;
+    if (misc.length || deals.some((k) => k !== 'help')) {
       const g = group('', 'misc');
+      for (const k of ['gear', 'trade', 'sell'] as const) if (deals.includes(k)) g.append(this.dealButton(k, open[k]));
       misc.forEach((a) => g.append(this.button(a, s)));
     }
     const end = bar.find((a) => a.t === 'endTurn');

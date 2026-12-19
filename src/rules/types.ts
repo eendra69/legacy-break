@@ -160,8 +160,11 @@ export interface CombatState {
   helper: number | null;
   /** Treasures promised to the helper (helper picks first). */
   helperShare: number;
+  /** Table items promised to the helper, handed over on a win. */
+  helperItems: number[];
   /** Players who already used Unstable Surge in this combat. */
   surged: number[];
+  /** One entry per request made; a player may be asked again with another offer. */
   asked: number[];
   oneshots: { uid: number; side: 'heroes' | 'villains' }[];
   priority: number;
@@ -178,11 +181,21 @@ export type Phase =
   | 'troubleOrLoot'
   | 'combat'
   | 'helpRequest'
+  | 'tradeRequest'
   | 'postTurn' // after combat or loot: arrange, then end turn
   | 'peek' // Relay: choose one of the top Alarm cards
   | 'looting' // a KO'd player's cards: each looter picks one, highest Rank first
   | 'charity' // over the hand limit at end of turn: pick cards to give away
   | 'gameOver';
+
+/** A swap on the table: `to` decides, then the turn goes on in `resume`. */
+export interface TradeOffer {
+  from: number;
+  to: number;
+  give: number[];
+  get: number[];
+  resume: Phase;
+}
 
 /** Open KO pile: looters take turns picking one card each. */
 export interface LootState {
@@ -239,7 +252,10 @@ export interface GameState {
   /** District chosen for this turn's emergency call. */
   district: DistrictId | null;
   combat: CombatState | null;
-  help: { from: number; to: number; share: number } | null;
+  help: { from: number; to: number; share: number; items: number[] } | null;
+  trade: TradeOffer | null;
+  /** Trades the active player has offered this turn. */
+  tradesOffered: number;
   loot: LootState | null;
   charity: CharityState | null;
   /** Relay's peek: Alarm cards drawn face-down, waiting for a choice. */
@@ -259,7 +275,14 @@ export type Action =
   | { t: 'playPower'; p: number; uid: number }
   | { t: 'playAlly'; p: number; uid: number }
   | { t: 'flipSide'; p: number }
+  /** Put an equipped item away (it stays on the table). */
+  | { t: 'unequip'; p: number; uid: number }
+  /** Give up a power or the unit, for instance to make room for a better one. */
+  | { t: 'drop'; p: number; uid: number }
   | { t: 'sell'; p: number; uids: number[] }
+  /** Offer table items for table items; an empty `get` is a gift. */
+  | { t: 'trade'; p: number; target: number; give: number[]; get: number[] }
+  | { t: 'answerTrade'; p: number; accept: boolean }
   | { t: 'levelUp'; p: number; uid: number; target: number }
   | { t: 'trap'; p: number; uid: number; target: number }
   | { t: 'kick'; p: number; district?: DistrictId }
@@ -268,10 +291,12 @@ export type Action =
   | { t: 'oneshot'; p: number; uid: number; side: 'heroes' | 'villains' }
   | { t: 'enhance'; p: number; uid: number; villainIdx: number }
   | { t: 'wandering'; p: number; uid: number; villainUid: number }
-  | { t: 'askHelp'; p: number; target: number; share: number }
-  | { t: 'answerHelp'; p: number; accept: boolean }
+  /** Reward: loot cards plus items from the asker's table, both handed over on a win. */
+  | { t: 'askHelp'; p: number; target: number; share: number; items?: number[] }
+  /** `want`: what a refusal would have taken, in loot cards. */
+  | { t: 'answerHelp'; p: number; accept: boolean; want?: number }
   | { t: 'pass'; p: number }
-  | { t: 'flee'; p: number; method: 'roll' | 'sacrifice' | 'bomb'; uid?: number }
+  | { t: 'flee'; p: number; method: 'roll' | 'sacrifice' | 'bomb'; uid?: number; saveHelper?: boolean }
   | { t: 'lootPick'; p: number; uid: number }
   | { t: 'peekPick'; p: number; uid: number }
   | { t: 'scan'; p: number; target: number }
@@ -288,5 +313,7 @@ export type GameEvent =
   | { type: 'ko'; player: number }
   | { type: 'chaos'; district: DistrictId; from: number; to: number }
   | { type: 'win'; player: number }
+  /** A rival's reply to a request for help or a trade. */
+  | { type: 'answer'; what: 'help' | 'trade'; from: number; to: number; accept: boolean; want?: number }
   /** Private information for `player`: a card seen in `target`'s hand. */
   | { type: 'reveal'; player: number; target: number; uid: number };

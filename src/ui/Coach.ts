@@ -6,6 +6,7 @@ const KEEP_CLEAR: [string, number][] = [
   ['#card-menu:not([hidden])', 12],
   ['#actions button', 8],
   ['#combat', 6],
+  ['#modal .modal-card', 6],
   ['#menu-btn', 12],
   ['.hand-card', 4],
   ['.chip', 2],

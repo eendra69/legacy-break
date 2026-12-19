@@ -1222,3 +1222,244 @@
 #ui:has(#modal.trained:not([hidden])) #banner {
   visibility: hidden;
 }
+
+/* ---------------------------------------------------------------- deals: help, trade, sell, gear */
+
+.modal.deal .modal-card {
+  width: min(720px, 100%);
+  max-height: 100%;
+  padding: 18px 22px 16px;
+  overflow-y: auto;
+}
+
+/* the lesson's note and ring stay above the window they talk about */
+.coached .modal.deal {
+  z-index: 11;
+}
+
+.modal.deal h3 {
+  margin: 10px 0 2px;
+  font-size: 15px;
+  text-align: left;
+}
+
+.modal.deal .lede {
+  margin: 8px 0;
+}
+
+.deal-cards {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 4px 8px;
+  overflow-x: auto;
+}
+
+.deal-cards > :first-child {
+  margin-left: auto;
+}
+
+.deal-cards > :last-child {
+  margin-right: auto;
+}
+
+.deal-cards .hint {
+  margin-block: 4px;
+}
+
+#ui .deal-cards .loot-card {
+  flex: none;
+  width: clamp(84px, 15vh, 118px);
+}
+
+div.loot-card {
+  filter: drop-shadow(3px 4px 0 rgba(16, 24, 40, 0.85));
+}
+
+#ui .loot-card.pick span {
+  display: block;
+  margin-top: 3px;
+  padding: 2px 4px;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0;
+  text-transform: none;
+  color: #101828;
+  background: #fff;
+  border-radius: 6px;
+}
+
+#ui .loot-card.pick[aria-pressed="true"] img {
+  outline: 4px solid #ffd02e;
+  outline-offset: -2px;
+  border-radius: 8px;
+}
+
+#ui .loot-card.pick[aria-pressed="true"] span {
+  background: #ffd02e;
+}
+
+.deal-rivals {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+
+#ui .deal-rivals button {
+  flex: 1 1 0;
+  max-width: 180px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 4px 8px;
+}
+
+#ui .deal-rivals b,
+#ui .deal-rivals small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#ui .deal-rivals small {
+  font-size: 13px;
+}
+
+#ui .deal-rivals button[aria-pressed="true"]:not(.hand-card) {
+  color: #101828;
+  background: linear-gradient(180deg, #ffe27a, #ffc629);
+}
+
+.deal-step {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+}
+
+#ui .deal-step button {
+  width: 48px;
+  min-height: 44px;
+  padding: 0;
+  font-size: 24px;
+}
+
+.deal-step output {
+  min-width: 8.5em;
+  font-size: 17px;
+}
+
+.deal-step output b {
+  font-size: 26px;
+}
+
+/* the buttons stay in reach when a small screen has to scroll the cards */
+.modal.deal .row {
+  position: sticky;
+  bottom: -16px;
+  z-index: 2;
+  margin: 8px -22px -16px;
+  padding: 8px 22px 14px;
+  background: #10285f;
+}
+
+#ui:has(.modal.deal:not([hidden])) #menu-btn {
+  visibility: hidden;
+}
+
+#ui .modal.deal button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+#notice {
+  position: absolute;
+  left: 50%;
+  top: 40%;
+  z-index: 14;
+  max-width: min(440px, calc(100vw - 24px));
+  padding: 10px 18px;
+  font: 400 21px/1.2 var(--title-font);
+  letter-spacing: 0.02em;
+  text-align: center;
+  color: #101828;
+  background: linear-gradient(180deg, #fff6c9, #ffe07a);
+  border: 3px solid var(--ink-line);
+  border-radius: 14px;
+  box-shadow: 0 4px 0 var(--ink-line);
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(-50%, 8px);
+  transition: opacity 0.2s, transform 0.2s, visibility 0.2s;
+  pointer-events: none;
+}
+
+#notice.no {
+  background: linear-gradient(180deg, #fff, #ffd5d0);
+}
+
+#notice.show {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+}
+
+.calm #notice {
+  transition: none;
+}
+
+@media (max-height: 500px) {
+  .modal.deal {
+    padding: 6px;
+  }
+
+  .modal.deal .modal-card {
+    width: min(820px, 100%);
+    padding: 8px 14px 10px;
+  }
+
+  .modal.deal .row {
+    bottom: -10px;
+    margin: 4px -14px -10px;
+    padding: 5px 14px 8px;
+  }
+
+  .modal.deal .kicker {
+    display: none;
+  }
+
+  .modal.deal .lede {
+    margin: 4px 0;
+  }
+
+  .modal.deal h3 {
+    margin-top: 4px;
+  }
+
+  .deal-cols {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .modal.deal h2 {
+    margin: 0 0 4px;
+    font-size: 20px;
+  }
+}
+
+/* tablets: every button in one row, or the banner climbs over the player's own cards */
+#ui[data-layout="stack"] #actions button,
+[data-layout="stack"] #ui #actions button {
+  padding-inline: 9px;
+}
+
+[data-layout="stack"] #actions {
+  column-gap: 6px;
+}
+
+[data-layout="stack"] #actions .group {
+  padding-inline: 2px;
+}

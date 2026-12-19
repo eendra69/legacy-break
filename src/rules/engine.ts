@@ -23,8 +23,8 @@ export const DEFAULT_CONFIG: RulesConfig = {
   handLimit: 5,
   fleeTarget: 5,
   maxRank: 10,
-  notoriety: 1.5,
-  notorietyCap: 9,
+  notoriety: 1,
+  notorietyCap: 5,
   surgeMargin: 1,
   labHardenedBonus: 1,
 };
@@ -158,6 +158,8 @@ export function createGame(opts: NewGameOptions): GameState {
     district: null,
     combat: null,
     help: null,
+    trade: null,
+    tradesOffered: 0,
     loot: null,
     charity: null,
     peek: null,
@@ -459,6 +461,8 @@ export function whoActs(s: GameState): number | null {
       return s.active;
     case 'helpRequest':
       return s.help!.to;
+    case 'tradeRequest':
+      return s.trade!.to;
     case 'looting':
       return s.loot!.queue[0];
     case 'peek':
@@ -624,6 +628,8 @@ function startTurn(s: GameState, pid: number, ev: GameEvent[]): void {
   s.district = null;
   s.combat = null;
   s.help = null;
+  s.trade = null;
+  s.tradesOffered = 0;
   const p = s.players[pid];
   if (p.needsRedeal) {
     p.needsRedeal = false;
@@ -656,6 +662,7 @@ function startCombat(s: GameState, ev: GameEvent[], uids: number[], showdown: bo
     villains: uids.map((uid) => ({ uid, enhancers: [] })),
     helper: null,
     helperShare: 0,
+    helperItems: [],
     surged: [],
     asked: [],
     oneshots: [],
@@ -681,6 +688,16 @@ function startCombat(s: GameState, ev: GameEvent[], uids: number[], showdown: bo
       log(s, ev, `${nm(s, p.ally!)} stays, even under the spotlight.`);
     }
   }
+}
+
+/** Move a table item to another player's table. It is equipped there if a slot is free. */
+function handOver(s: GameState, ev: GameEvent[], uid: number, from: number, to: number): void {
+  const a = s.players[from];
+  const b = s.players[to];
+  if (!a.items.some((i) => i.uid === uid)) return; // lost since it was promised
+  a.items = a.items.filter((i) => i.uid !== uid);
+  b.items.push({ uid, equipped: itemFits(s, b, uid) });
+  log(s, ev, `${a.name} gives ${nm(s, uid)} to ${b.name}.`);
 }
 
 function nextLiving(s: GameState, from: number): number {
@@ -743,6 +760,7 @@ function resolveCombat(s: GameState, ev: GameEvent[]): void {
       s.players[to].hand.push(uid);
     }
     log(s, ev, `Loot: ${treasures} Arsenal card${treasures === 1 ? '' : 's'}${share ? ` (${share} for the helper)` : ''}.`);
+    if (helper !== null) for (const uid of c.helperItems) handOver(s, ev, uid, s.active, helper);
     if (helper !== null && s.players[helper].origin === 'sidekick') {
       const uid = draw(s, 'arsenal');
       if (uid !== null) {
@@ -810,12 +828,52 @@ function endTurn(s: GameState, ev: GameEvent[]): void {
 
 // ---------------------------------------------------------------- legal actions
 
+/** Phases of a turn in which nobody is fighting or deciding: cards may be arranged and played. */
+function betweenFights(s: GameState): boolean {
+  return s.phase === 'main' || s.phase === 'troubleOrLoot' || s.phase === 'postTurn';
+}
+
+/** Times one player may be asked for help in a fight, and trades one player may offer in a turn. */
+export const MAX_ASKS = 3;
+export const MAX_TRADES = 3;
+
+/** Cards a player may sell: anything with a price, in hand or on the table. */
+export function sellable(s: GameState, p: PlayerState): number[] {
+  if (p.rank + 1 >= s.config.maxRank) return [];
+  return [...p.items.map((i) => i.uid), ...p.hand].filter((u) => (def(s, u).gold ?? 0) > 0);
+}
+
+/** Ranks a sale would buy (0 = not enough gold). Never the top Rank. */
+export function saleRanks(s: GameState, p: PlayerState, uids: number[]): number {
+  const gold = uids.reduce((t, u) => t + (def(s, u).gold ?? 0), 0);
+  return Math.max(0, Math.min(Math.floor(gold / 1000), s.config.maxRank - 1 - p.rank));
+}
+
+/** Every uid once, and all of them in the pool. */
+function picksFrom(uids: number[], pool: number[]): boolean {
+  return new Set(uids).size === uids.length && uids.every((u) => pool.includes(u));
+}
+
+/** Cards that may be played at any moment, also in a rival's turn outside a fight. */
+function anytimePlays(s: GameState, pid: number, ally: boolean): Action[] {
+  const out: Action[] = [];
+  for (const uid of s.players[pid].hand) {
+    const d = def(s, uid);
+    if (d.kind === 'levelup') {
+      for (const tgt of s.players) if (!tgt.ko && tgt.rank + 1 < s.config.maxRank) out.push({ t: 'levelUp', p: pid, uid, target: tgt.id });
+    } else if (d.kind === 'trap') {
+      for (const tgt of s.players) if (!tgt.ko) out.push({ t: 'trap', p: pid, uid, target: tgt.id });
+    } else if (d.kind === 'ally' && ally) out.push({ t: 'playAlly', p: pid, uid });
+  }
+  return out;
+}
+
 function inWindow(s: GameState, pid: number): boolean {
   return s.phase === 'combat' && s.combat!.stage === 'fight' && s.combat!.priority === pid;
 }
 
 function ownTurnFree(s: GameState, pid: number): boolean {
-  return s.active === pid && (s.phase === 'main' || s.phase === 'postTurn');
+  return s.active === pid && betweenFights(s);
 }
 
 function sellCandidate(s: GameState, p: PlayerState): number[] | null {
@@ -836,12 +894,17 @@ function sellCandidate(s: GameState, p: PlayerState): number[] | null {
 
 export function legalActions(s: GameState, pid: number): Action[] {
   const out: Action[] = [];
-  if (s.phase === 'gameOver' || whoActs(s) !== pid) return out;
+  if (s.phase === 'gameOver') return out;
   const p = s.players[pid];
+  if (whoActs(s) !== pid) return betweenFights(s) && !p.ko ? anytimePlays(s, pid, true) : out;
   const others = s.players.filter((o) => o.id !== pid && !o.ko);
 
   if (s.phase === 'helpRequest') {
     out.push({ t: 'answerHelp', p: pid, accept: true }, { t: 'answerHelp', p: pid, accept: false });
+    return out;
+  }
+  if (s.phase === 'tradeRequest') {
+    out.push({ t: 'answerTrade', p: pid, accept: true }, { t: 'answerTrade', p: pid, accept: false });
     return out;
   }
   if (s.phase === 'looting') {
@@ -859,7 +922,12 @@ export function legalActions(s: GameState, pid: number): Action[] {
 
   if (s.phase === 'combat' && s.combat!.stage === 'flee') {
     out.push({ t: 'flee', p: pid, method: 'roll' });
-    if (p.ally !== null && !def(s, p.ally).noSacrifice) out.push({ t: 'flee', p: pid, method: 'sacrifice' });
+    if (p.ally !== null && !def(s, p.ally).noSacrifice) {
+      const c = s.combat!;
+      // the fighter may take the helper along
+      if (pid === s.active && c.fleeQueue.some((f) => f.player === c.helper)) out.push({ t: 'flee', p: pid, method: 'sacrifice', saveHelper: true });
+      out.push({ t: 'flee', p: pid, method: 'sacrifice' });
+    }
     for (const uid of p.hand) if (def(s, uid).autoEscape) out.push({ t: 'flee', p: pid, method: 'bomb', uid });
     return out;
   }
@@ -869,19 +937,8 @@ export function legalActions(s: GameState, pid: number): Action[] {
 
   // Cards playable "any time": level-ups, traps, allies.
   if (free || window) {
-    for (const uid of p.hand) {
-      const d = def(s, uid);
-      if (d.kind === 'levelup') {
-        for (const tgt of s.players) {
-          if (!tgt.ko && tgt.rank + 1 < s.config.maxRank) out.push({ t: 'levelUp', p: pid, uid, target: tgt.id });
-        }
-      } else if (d.kind === 'trap') {
-        for (const tgt of s.players) if (!tgt.ko) out.push({ t: 'trap', p: pid, uid, target: tgt.id });
-      } else if (d.kind === 'ally') {
-        const fighting = s.combat && (pid === s.active || pid === s.combat.helper);
-        if (free || fighting) out.push({ t: 'playAlly', p: pid, uid });
-      }
-    }
+    const fighting = !!s.combat && (pid === s.active || pid === s.combat.helper);
+    out.push(...anytimePlays(s, pid, free || fighting));
   }
 
   if (free) {
@@ -891,7 +948,9 @@ export function legalActions(s: GameState, pid: number): Action[] {
       if (d.kind === 'unit' && (p.unit === null || def(s, p.unit).unit !== d.unit)) out.push({ t: 'playUnit', p: pid, uid });
       if (d.kind === 'power' && powerRankTotal(s, p) + (d.rank ?? 0) <= p.rank) out.push({ t: 'playPower', p: pid, uid });
     }
-    for (const it of p.items) if (!it.equipped) out.push({ t: 'equip', p: pid, uid: it.uid });
+    for (const uid of p.powers) out.push({ t: 'drop', p: pid, uid });
+    if (p.unit !== null) out.push({ t: 'drop', p: pid, uid: p.unit });
+    for (const it of p.items) out.push({ t: it.equipped ? 'unequip' : 'equip', p: pid, uid: it.uid });
     const ally = p.ally !== null ? def(s, p.ally) : null;
     if (ally && !s.usedThisTurn.includes(ally.id)) {
       if (ally.scanHand) for (const o of others) if (o.hand.length) out.push({ t: 'scan', p: pid, target: o.id });
@@ -911,7 +970,7 @@ export function legalActions(s: GameState, pid: number): Action[] {
       } else {
         out.push({ t: 'kick', p: pid });
       }
-    } else {
+    } else if (s.phase === 'postTurn') {
       out.push({ t: 'endTurn', p: pid });
     }
   }
@@ -938,10 +997,9 @@ export function legalActions(s: GameState, pid: number): Action[] {
     }
     if (pid === s.active && c.helper === null) {
       const total = combatTreasures(s);
-      const shares = [...new Set([0, Math.ceil(total / 2), total])];
       for (const o of others) {
-        if (c.asked.includes(o.id)) continue;
-        for (const share of shares) out.push({ t: 'askHelp', p: pid, target: o.id, share });
+        if (c.asked.filter((id) => id === o.id).length >= MAX_ASKS) continue;
+        for (let share = 0; share <= total; share++) out.push({ t: 'askHelp', p: pid, target: o.id, share });
       }
     }
     out.push({ t: 'pass', p: pid });
@@ -949,7 +1007,25 @@ export function legalActions(s: GameState, pid: number): Action[] {
   return out;
 }
 
+/**
+ * Sales, trades and rewards are free combinations, so they are checked here instead of listed:
+ * `legalActions` names one sale, every loot share without items, and no trades.
+ */
 export function isLegal(s: GameState, a: Action): boolean {
+  const p = s.players[a.p];
+  if (a.t === 'sell') return ownTurnFree(s, a.p) && picksFrom(a.uids, sellable(s, p)) && saleRanks(s, p, a.uids) > 0;
+  if (a.t === 'trade') {
+    const o = s.players[a.target];
+    return (
+      ownTurnFree(s, a.p) && s.tradesOffered < MAX_TRADES && !!o && o.id !== a.p && !o.ko && a.give.length + a.get.length > 0 &&
+      picksFrom(a.give, p.items.map((i) => i.uid)) && picksFrom(a.get, o.items.map((i) => i.uid))
+    );
+  }
+  if (a.t === 'askHelp' && a.items) {
+    const { items, ...plain } = a;
+    return picksFrom(items, p.items.map((i) => i.uid)) && isLegal(s, plain);
+  }
+  if (a.t === 'answerHelp' && a.want !== undefined) return !a.accept && isLegal(s, { t: 'answerHelp', p: a.p, accept: false });
   const key = JSON.stringify(a);
   return legalActions(s, a.p).some((x) => JSON.stringify(x) === key);
 }
@@ -989,6 +1065,16 @@ export function apply(state: GameState, a: Action): ApplyResult {
       log(s, ev, `${p.name} equips ${nm(s, a.uid)}.`);
       break;
     }
+    case 'unequip':
+      p.items.find((i) => i.uid === a.uid)!.equipped = false;
+      log(s, ev, `${p.name} puts away ${nm(s, a.uid)}.`);
+      break;
+    case 'drop':
+      if (p.unit === a.uid) p.unit = null;
+      else removeFrom(p.powers, a.uid);
+      discard(s, a.uid);
+      log(s, ev, `${p.name} gives up ${nm(s, a.uid)}.`);
+      break;
     case 'playUnit':
       removeFrom(p.hand, a.uid);
       if (p.unit !== null) discard(s, p.unit);
@@ -1141,18 +1227,41 @@ export function apply(state: GameState, a: Action): ApplyResult {
       break;
     case 'askHelp':
       s.combat!.asked.push(a.target);
-      s.help = { from: a.p, to: a.target, share: a.share };
+      s.help = { from: a.p, to: a.target, share: a.share, items: a.items ?? [] };
       s.phase = 'helpRequest';
-      log(s, ev, `${p.name} asks ${s.players[a.target].name} for help (reward: ${a.share} loot).`);
+      log(s, ev, `${p.name} asks ${s.players[a.target].name} for help (reward: ${[`${a.share} loot`, ...s.help.items.map((u) => nm(s, u))].join(' + ')}).`);
       break;
+    case 'trade':
+      s.tradesOffered++;
+      s.trade = { from: a.p, to: a.target, give: a.give, get: a.get, resume: s.phase };
+      s.phase = 'tradeRequest';
+      log(s, ev, `${p.name} offers ${s.players[a.target].name} ${a.give.map((u) => nm(s, u)).join(' + ') || 'nothing'} for ${a.get.map((u) => nm(s, u)).join(' + ') || 'nothing'}.`);
+      break;
+    case 'answerTrade': {
+      const t = s.trade!;
+      s.trade = null;
+      s.phase = t.resume;
+      ev.push({ type: 'answer', what: 'trade', from: t.from, to: t.to, accept: a.accept });
+      log(s, ev, `${p.name} ${a.accept ? 'accepts' : 'refuses'} the trade.`);
+      if (a.accept) {
+        // take both sides off the table first, so each item finds the slot the other one left
+        const gone = [...t.give, ...t.get];
+        for (const o of [s.players[t.from], s.players[t.to]]) for (const i of o.items) if (gone.includes(i.uid)) i.equipped = false;
+        for (const u of t.give) handOver(s, ev, u, t.from, t.to);
+        for (const u of t.get) handOver(s, ev, u, t.to, t.from);
+      }
+      break;
+    }
     case 'answerHelp': {
       const h = s.help!;
       const c = s.combat!;
       if (a.accept) {
         c.helper = h.to;
         c.helperShare = h.share;
+        c.helperItems = h.items;
       }
-      log(s, ev, `${p.name} ${a.accept ? 'agrees to help' : 'refuses to help'}.`);
+      ev.push({ type: 'answer', what: 'help', from: h.from, to: h.to, accept: a.accept, ...(a.want !== undefined && { want: a.want }) });
+      log(s, ev, `${p.name} ${a.accept ? 'agrees to help' : `refuses to help${a.want ? ` for less than ${a.want} loot` : ''}`}.`);
       s.help = null;
       s.phase = 'combat';
       c.passes = 0;
@@ -1180,6 +1289,10 @@ export function apply(state: GameState, a: Action): ApplyResult {
         }
         p.ally = null;
         c.escaped.push(a.p);
+        if (a.saveHelper && c.helper !== null) {
+          c.escaped.push(c.helper);
+          log(s, ev, `${s.players[c.helper].name} gets away too.`);
+        }
       } else if (a.method === 'bomb') {
         removeFrom(p.hand, a.uid!);
         discard(s, a.uid!);
@@ -1277,6 +1390,7 @@ export function checkInvariants(s: GameState): void {
   if (s.loot) s.loot.pile.forEach((u) => add(u, 'loot pile'));
   if (s.peek) s.peek.forEach((u) => add(u, 'peek'));
   if ((s.phase === 'peek') !== (s.peek !== null)) throw new Error('Peek cards and phase disagree.');
+  if ((s.phase === 'tradeRequest') !== (s.trade !== null)) throw new Error('Trade offer and phase disagree.');
   if ((s.phase === 'looting') !== (s.loot !== null)) throw new Error('Loot pile and phase disagree.');
   const expected = s.nextUid - 2; // all uids except the boss
   if (seen.size !== expected) throw new Error(`Card count ${seen.size}, expected ${expected}.`);
