@@ -279,6 +279,8 @@ export interface RulesConfig {
   surgeMargin: number;
   /** Lab-Hardened: combat bonus against Tech villains, as fighter or helper. */
   labHardenedBonus: number;
+  /** Rivals cannot play traps on a player in their Secret Identity. */
+  hiddenFromTraps: boolean;
 }
 
 export interface GameState {

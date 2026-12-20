@@ -940,3 +940,32 @@ test('the title does not wait for card pictures, the deal waits for its own, and
   await expect.poll(art, { timeout: 20000 }).toBeGreaterThan(before + 60);
   expect(await page.evaluate(() => document.querySelector<HTMLCanvasElement>('.hand-card .flip canvas')!.toDataURL() !== (window as any).__before)).toBe(true); // eslint-disable-line
 });
+
+test('a player in their Secret Identity is marked and out of reach of traps', async ({ page }) => {
+  await page.goto('/?seed=5');
+  await page.waitForFunction(() => !!(window as any).__LB__); // eslint-disable-line
+  await page.evaluate(async () => {
+    const hooks = (window as any).__THREE_GAME_TEST_HOOKS__; // eslint-disable-line
+    const { game } = (window as any).__LB__; // eslint-disable-line
+    hooks.setBotDelay(1e6);
+    await hooks.setState('main');
+    const s = game.state;
+    const uid = Number(Object.keys(s.cards).find((k) => s.cards[k] === 't_bocor'));
+    for (const pile of [s.decks.alarm, s.discards.alarm, ...s.players.map((p: { hand: number[] }) => p.hand)]) {
+      const i = pile.indexOf(uid);
+      if (i >= 0) pile.splice(i, 1);
+    }
+    s.players[0].hand.unshift(uid);
+    s.players.forEach((p: { side: string }, i: number) => (p.side = i === 1 ? 'civilian' : 'hero'));
+    s.players[1].rank = 8; // the Spotlight badge must not push the mark out
+    game.hud.openCard = uid;
+    game.refresh();
+  });
+  const names = await page.locator('.chip .name').allTextContents();
+  await expect(page.locator('.chip .hid')).toHaveCount(1);
+  await expect(page.locator('.chip').nth(1).locator('.hid')).toBeVisible();
+  await expect(page.locator('.menu-actions .hint')).toContainText(names[1]);
+  const targets = (await page.locator('.menu-actions button').allTextContents()).join(' ');
+  expect(targets).toContain(names[2]);
+  expect(targets).not.toContain(names[1]);
+});

@@ -30,6 +30,7 @@ export const DEFAULT_CONFIG: RulesConfig = {
   notorietyCap: 5,
   surgeMargin: 1,
   labHardenedBonus: 1,
+  hiddenFromTraps: true,
 };
 
 const LOG_CAP = 60;
@@ -310,6 +311,11 @@ export function powerRankTotal(s: GameState, p: PlayerState): number {
 }
 
 /** Unique highest-rank player at or above spotlightMinRank, else null. */
+/** Secret Identity: nobody knows whom to set the trap for. Traps drawn from the Alarm deck still hit. */
+export function hiddenFromTraps(s: GameState, pid: number): boolean {
+  return s.config.hiddenFromTraps && s.players[pid].side === 'civilian';
+}
+
 export function spotlightHolder(s: GameState): number | null {
   const max = Math.max(...s.players.map((p) => p.rank));
   if (max < s.config.spotlightMinRank) return null;
@@ -1021,7 +1027,7 @@ function anytimePlays(s: GameState, pid: number, ally: boolean): Action[] {
         else out.push({ t: 'levelUp', p: pid, uid, target: tgt.id });
       }
     } else if (d.kind === 'trap') {
-      for (const tgt of s.players) if (!tgt.ko) out.push({ t: 'trap', p: pid, uid, target: tgt.id });
+      for (const tgt of s.players) if (!tgt.ko && (tgt.id === pid || !hiddenFromTraps(s, tgt.id))) out.push({ t: 'trap', p: pid, uid, target: tgt.id });
     } else if (d.kind === 'ally' && ally) out.push({ t: 'playAlly', p: pid, uid });
   }
   return out;

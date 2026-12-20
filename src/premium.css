@@ -1056,6 +1056,27 @@
   font-size: 13px;
 }
 
+/* Secret Identity: a question mark on the portrait, which also turns grey */
+.chip .hid {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  z-index: 1;
+  width: 16px;
+  height: 16px;
+  color: #ffffff;
+  background: #1d2740;
+  border: 1.5px solid #ffffff;
+  border-radius: 50%;
+  font: 400 12px/13px var(--title-font);
+  text-align: center;
+}
+
+[data-layout="portrait"] .chip .hid {
+  top: 2px;
+  left: 1px;
+}
+
 /* an open chip lies over the combat panel and the banner */
 #players:has(.chip.open) {
   z-index: 8;
@@ -1125,6 +1146,11 @@
     height: 15px;
     padding: 0 4px;
     line-height: 13px;
+  }
+
+  [data-layout="portrait"] .chip .hid {
+    top: -6px;
+    left: -5px;
   }
 
   [data-layout="portrait"] .chip .might::before {

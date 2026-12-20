@@ -1,4 +1,4 @@
-import { DISTRICT_INFO, combatTreasures, def, handLimitFor, heroTotal, notorietyBonus, spotlightHolder, jinxMod, labHardened, surgeReady, unitCard, unitCards, villainAbility, villainTotal } from '../rules/engine';
+import { DISTRICT_INFO, combatTreasures, def, handLimitFor, hiddenFromTraps, heroTotal, notorietyBonus, spotlightHolder, jinxMod, labHardened, surgeReady, unitCard, unitCards, villainAbility, villainTotal } from '../rules/engine';
 import { ORIGINS } from '../rules/origins';
 import { strengthParts } from '../rules/strength';
 import type { Action, GameEvent, GameState } from '../rules/types';
@@ -364,7 +364,7 @@ export class Hud {
           <li><b>Hero ID:</b> each candidate on the title screen has one ability of their own.</li>
           <li><b>Allies and units:</b> one of each can stand with you. A Team-Up card makes room for a second, different unit.</li>
           <li><b>Sell gear:</b> 1000 gold of cards buys 1 Rank.</li>
-          <li><b>Secret Identity:</b> weaker in a fight, but easier to escape.</li>
+          <li><b>Secret Identity:</b> rivals cannot trap you and you escape more easily, but you are weaker in a fight.</li>
           <li><b>Any card:</b> hold it to read it large.</li>
         </ul>
         <div class="row">
@@ -596,7 +596,7 @@ export class Hud {
           ${hero ? `<img class="avatar ${p.side}" alt="" title="${esc(HERO_BY_ID[hero.id].title)}" src="${heroUrl(hero)}" />` : ''}
           <div class="chip-top"><b class="name">${esc(p.name)}</b><span class="rank">R<em>${p.rank}</em></span></div>
           <div class="meter" role="img" aria-label="Hero Rank ${p.rank} of 10">${meter}</div>
-          <div class="chip-line"><span class="might" role="img" aria-label="Combat strength ${might.total}" title="Combat strength">${might.total}</span><span class="hand-count" title="Cards in hand">${p.hand.length}</span><div class="badges">${badges.join('')}</div></div>
+          <div class="chip-line">${hiddenFromTraps(s, p.id) ? '<span class="hid" role="img" aria-label="Secret Identity" title="Secret Identity: safe from rivals’ traps">?</span>' : ''}<span class="might" role="img" aria-label="Combat strength ${might.total}" title="Combat strength">${might.total}</span><span class="hand-count" title="Cards in hand">${p.hand.length}</span><div class="badges">${badges.join('')}</div></div>
           <div class="chip-more">
             <dl class="might-parts"><div class="sum"><dt>Strength</dt><dd>${might.total}</dd></div>${might.parts
               .map((x, i) => `<div><dt>${esc(x.label)}</dt><dd>${i && x.value > 0 ? '+' : ''}${x.value}</dd></div>`)
@@ -726,7 +726,7 @@ export class Hud {
     b.type = 'button';
     b.textContent = opts.label ?? actionLabel(s, a);
     b.dataset.action = a.t;
-    if (a.t === 'flipSide') b.title = s.players[a.p].side === 'hero' ? 'Switch sides: weaker in a fight, easier to escape' : 'Switch sides: stronger in a fight';
+    if (a.t === 'flipSide') b.title = s.players[a.p].side === 'hero' ? 'Switch sides: rivals cannot trap you and you escape more easily, but you are weaker in a fight' : 'Switch sides: stronger in a fight, but rivals can trap you again';
     if (opts.primary) b.classList.add('primary');
     if (opts.isDefault) b.dataset.default = '';
     if (a.t === 'kick' && a.district) {
@@ -910,6 +910,13 @@ export class Hud {
       const p = document.createElement('p');
       p.className = 'hint';
       p.textContent = this.view.waitingOn === this.view.human ? 'Cannot be played right now.' : 'Wait for your turn or a response window.';
+      list.append(p);
+    }
+    const hidden = d.kind === 'trap' && acts.length ? s.players.filter((o) => o.id !== me.id && !o.ko && hiddenFromTraps(s, o.id)).map((o) => o.name) : [];
+    if (hidden.length) {
+      const p = document.createElement('p');
+      p.className = 'hint';
+      p.textContent = `Out of reach in their Secret Identity: ${hidden.join(', ')}.`;
       list.append(p);
     }
     const picks = acts.filter((a) => a.t === 'levelUp' && a.fetch !== undefined);

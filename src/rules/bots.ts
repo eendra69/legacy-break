@@ -182,6 +182,14 @@ function makeRoom(s: GameState, p: PlayerState): number | null {
  * Heuristic bot v2: builds its hero, fights when it can win, bargains for help,
  * swaps spare gear, and sabotages players close to winning.
  */
+/**
+ * Go undercover while alone in the lead: that is when rivals aim their traps. Hiding all the time
+ * loses more fights than it saves cards (artifacts/cover-sim.ts), and the Final Showdown needs every point.
+ */
+function wantsCover(s: GameState, p: PlayerState): boolean {
+  return s.config.hiddenFromTraps && !p.finalist && p.rank >= 5 && s.players.every((o) => o.id === p.id || o.rank < p.rank);
+}
+
 export const heuristicBot: Bot = (s, pid) => {
   const acts = legalActions(s, pid);
   const p = s.players[pid];
@@ -310,10 +318,6 @@ export const heuristicBot: Bot = (s, pid) => {
     const lose = blocking.reduce((t, i) => t + itemBonus(s, i.uid), 0);
     if (blocking.length === 0 || itemBonus(s, a.uid) > lose) return a;
   }
-  if (p.side === 'civilian') {
-    const flip = find((a) => a.t === 'flipSide');
-    if (flip) return flip;
-  }
   const sell = find((a) => a.t === 'sell');
   if (sell && p.rank <= 8) return sell;
   // steal from whoever is ahead; with a pick from the discards, take the best card
@@ -340,6 +344,9 @@ export const heuristicBot: Bot = (s, pid) => {
     if (fights.length) return fights[0].a;
     return find((a) => a.t === 'loot')!;
   }
+
+  const flip = find((a) => a.t === 'flipSide');
+  if (flip && (p.side === 'civilian') !== wantsCover(s, p)) return flip;
 
   const kicks = acts.filter((a): a is Extract<Action, { t: 'kick' }> => a.t === 'kick');
   if (kicks.length > 1) {

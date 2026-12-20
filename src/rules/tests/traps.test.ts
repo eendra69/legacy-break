@@ -12,6 +12,45 @@ function fight(villain: string, ...jinx: string[]): GameState {
   return run(s, { t: 'kick', p: 0, district: 'downtown' }).state;
 }
 
+describe('Secret Identity', () => {
+  const trapTargets = (s: GameState) => legalActions(s, 0).flatMap((a) => (a.t === 'trap' ? [a.target] : []));
+
+  it('keeps rivals from playing traps on you, also in the middle of your fight', () => {
+    const s = cleanGame();
+    give(s, 0, 't_bocor');
+    s.players[2].side = 'civilian';
+    expect(trapTargets(s)).toEqual([0, 1, 3]);
+    s.players[0].side = 'civilian';
+    expect(trapTargets(s)).toEqual([0, 1, 3]); // your own trap still works on yourself
+    const f = cleanGame();
+    const uid = give(f, 1, 't_blackout');
+    f.players[0].side = 'civilian';
+    stackAlarm(f, 'v_preman');
+    const at = run(f, { t: 'kick', p: 0, district: 'downtown' }, { t: 'pass', p: 0 }).state;
+    expect(at.combat!.priority).toBe(1);
+    expect(legalActions(at, 1).some((a) => a.t === 'trap' && a.target === 0)).toBe(false);
+    expect(() => run(at, { t: 'trap', p: 1, uid, target: 0 })).toThrow(/Illegal/);
+  });
+
+  it('does not stop a trap that the Alarm deck turns up', () => {
+    const s = cleanGame();
+    s.players[0].side = 'civilian';
+    s.players[0].rank = 4;
+    stackAlarm(s, 't_bocor');
+    expect(run(s, { t: 'kick', p: 0, district: 'downtown' }).state.players[0].rank).toBe(3);
+  });
+
+  it('leaves you open again once you are back in Hero Mode', () => {
+    const s = cleanGame();
+    s.players[0].side = 'civilian';
+    give(s, 1, 't_bocor');
+    const open = run(s, { t: 'flipSide', p: 0 }).state;
+    open.active = 1;
+    open.phase = 'main';
+    expect(legalActions(open, 1).some((a) => a.t === 'trap' && a.target === 0)).toBe(true);
+  });
+});
+
 describe('lingering traps', () => {
   it('stay in front of the victim and leave after their next combat', () => {
     let s = cleanGame();

@@ -735,7 +735,7 @@ export function heroBoard(pick: HeroPick, side: 'hero' | 'civilian', rank = 0): 
   ctx.fill();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const strip = civ ? 'SECRET IDENTITY · +1 ESCAPE, -1 COMBAT' : 'HERO RANK · HERO MODE +1 COMBAT';
+  const strip = civ ? 'SECRET IDENTITY · NO TRAPS, +1 ESCAPE, -1 COMBAT' : 'HERO RANK · HERO MODE +1 COMBAT';
   fitFont(ctx, strip, 250, 21, 400, TITLE_FONT);
   ctx.fillStyle = civ ? '#ffffff' : PALETTE.gold;
   ctx.fillText(strip, 330, 202);
