@@ -1,19 +1,12 @@
 import type { Action } from '../rules/types';
 import { CUES, type CueName } from './cues';
-import { renderTrack, type Track, TRACKS } from './score';
+import { audioUrl, type Mood, SONGS, type Take, TAKES } from './files';
+import { renderTrack } from './score';
 import { room, Synth } from './Synth';
 
-export type Mood = Track;
-
 const RATE = 32000;
-/** Level of each layer per mood. The combat layer rides on the table music, in step with it. */
-const MIX: Record<Mood, Record<Track, number>> = {
-  table: { table: 0.9, combat: 0, showdown: 0 },
-  combat: { table: 0.6, combat: 0.62, showdown: 0 },
-  showdown: { table: 0, combat: 0, showdown: 0.85 },
-};
 /** Big moments push the music down for this many seconds. */
-const DUCK: Partial<Record<CueName, number>> = { win: 0.9, loss: 0.9, ko: 1, boss: 2, victory: 3.6, defeat: 2.8 };
+const DUCK: Partial<Record<CueName, number>> = { win: 1.8, loss: 1.3, ko: 1, boss: 2, victory: 4.6, defeat: 3, chaosUp: 0.9, chaosDown: 0.6 };
 
 const ACTION_CUE: Partial<Record<Action['t'], CueName>> = {
   playItem: 'gear',
@@ -41,17 +34,68 @@ const ACTION_CUE: Partial<Record<Action['t'], CueName>> = {
   passSpotlight: 'flip',
 };
 
+async function decode(url: string): Promise<AudioBuffer> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${res.status} ${res.url}`);
+  return new OfflineAudioContext(2, 1, RATE).decodeAudioData(await res.arrayBuffer());
+}
+
+/** Bring the loudest peak to `level` and fade the last `fade` seconds. */
+function mixTo(sides: Float32Array[], level: number, fade: number): void {
+  let peak = 1e-4;
+  for (const d of sides) for (let i = 0; i < d.length; i++) peak = Math.max(peak, Math.abs(d[i]));
+  const n = Math.max(1, fade * RATE);
+  for (const d of sides) for (let i = 0; i < d.length; i++) d[i] *= (level / peak) * Math.min(1, (d.length - 1 - i) / n);
+}
+
+/** Cut the take out of its file, add its layer and bring it to level. */
+export async function renderTake(url: string, take: Take): Promise<AudioBuffer> {
+  const all = await decode(url);
+  const len = Math.round(take.dur * RATE);
+  const ctx = new OfflineAudioContext(2, len, RATE);
+  const layer = ctx.createGain();
+  layer.connect(ctx.destination);
+  take.layer?.(new Synth(ctx, layer));
+  const cue = await ctx.startRendering();
+  const from = Math.round(take.from * RATE);
+  const sides = [0, 1].map((c) => cue.getChannelData(c));
+  const raw = sides.map((_, c) => all.getChannelData(Math.min(c, all.numberOfChannels - 1)).slice(from, from + len));
+  mixTo(raw, 1, take.layer ? 0.05 : 0);
+  sides.forEach((d, c) => raw[c].forEach((v, i) => (d[i] += v)));
+  if (take.drive) for (const d of sides) for (let i = 0; i < d.length; i++) d[i] = Math.tanh(d[i] * take.drive);
+  if (take.rise) for (const d of sides) for (let i = 0; i < take.rise * RATE; i++) d[i] *= i / (take.rise * RATE);
+  mixTo(sides, take.level, take.fade);
+  return cue;
+}
+
 /** Let frames through between pieces of work. */
 const breathe = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-interface Layer {
-  src: AudioBufferSourceNode;
-  gain: GainNode;
+interface Loaded {
+  buffer: AudioBuffer;
+  loop: [from: number, to: number];
 }
 
+interface Playing {
+  mood: Mood;
+  src: AudioBufferSourceNode;
+  gain: GainNode;
+  /** Context time that matches second 0 of the song. */
+  zero: number;
+}
+
+/** The songs worth keeping decoded in each mood: they are large, so the others are dropped. */
+const KEEP: Record<Mood, Mood[]> = {
+  title: ['title', 'table'],
+  table: ['table', 'combat'],
+  combat: ['combat', 'table'],
+  showdown: ['showdown', 'table'],
+};
+
 /**
- * All game sound. Effects and music are synthesised once, off the main thread, into buffers; nothing
- * is downloaded. The browser lets audio start only after the first press or key.
+ * All game sound. Music and some effects are recordings (`files.ts`); the other effects, and whatever
+ * cannot be downloaded, are synthesised off the main thread. The browser lets audio start only after
+ * the first press or key.
  */
 export class GameAudio {
   private ctx: AudioContext | null = null;
@@ -60,15 +104,18 @@ export class GameAudio {
   private duck: GainNode | null = null;
   private tone: BiquadFilterNode | null = null;
   private readonly cues = new Map<CueName, AudioBuffer>();
-  private readonly loops = new Map<Track, AudioBuffer>();
-  private readonly layers = new Map<Track, Layer>();
+  private readonly songs = new Map<Mood, Loaded>();
+  private readonly loading = new Map<Mood, Promise<void>>();
+  private playing: Playing | null = null;
+  /** Where each song was when it was last faded out. */
+  private readonly left = new Map<Mood, number>();
+  private takes = 0;
   private readonly last = new Map<CueName, number>();
   private fxLevel = 0;
   private musicLevel = 0;
-  private mood: Mood = 'table';
+  private mood: Mood = 'title';
   private hushed = false;
   private closed = false;
-  private scoring = false;
   private cuesDone = false;
   /** How often each effect has played, for tests. */
   readonly played: Partial<Record<CueName, number>> = {};
@@ -88,7 +135,7 @@ export class GameAudio {
     this.musicLevel = (music / 100) ** 1.5 * 1.1;
     this.ramp(this.fx?.gain, this.fxLevel, 0.02);
     this.ramp(this.music?.gain, this.musicLevel, 0.05);
-    if (music > 0) void this.renderScore();
+    if (music > 0) void this.fetchSongs();
   }
 
   // ------------------------------------------------------------ effects
@@ -126,11 +173,9 @@ export class GameAudio {
 
   setMood(mood: Mood): void {
     if (mood === this.mood) return;
-    const entering = mood === 'showdown';
-    const leaving = this.mood === 'showdown';
     this.mood = mood;
-    if (entering) this.startLayer('showdown'); // the boss theme always opens on its first bar
-    this.mix(entering || leaving ? 0.5 : mood === 'combat' ? 0.12 : 0.8);
+    this.startSong();
+    void this.fetchSongs();
   }
 
   /** Pause menu: the music moves behind a door. */
@@ -139,8 +184,8 @@ export class GameAudio {
     this.ramp(this.tone?.frequency, on ? 480 : 16000, 0.12);
   }
 
-  get status(): { context: string; mood: Mood; cues: boolean; loops: number; playing: number } {
-    return { context: this.ctx?.state ?? 'locked', mood: this.mood, cues: this.cues.size === Object.keys(CUES).length, loops: this.loops.size, playing: this.layers.size };
+  get status(): { context: string; mood: Mood; cues: boolean; takes: number; songs: Mood[]; playing: Mood | null } {
+    return { context: this.ctx?.state ?? 'locked', mood: this.mood, cues: this.cuesDone, takes: this.takes, songs: [...this.songs.keys()], playing: this.playing?.mood ?? null };
   }
 
   dispose(): void {
@@ -181,7 +226,7 @@ export class GameAudio {
     this.tone.frequency.value = this.hushed ? 480 : 16000;
     this.tone.connect(this.duck).connect(this.music).connect(limit);
     void ctx.resume();
-    this.startMusic();
+    this.startSong();
   };
 
   private readonly onHidden = (): void => {
@@ -195,32 +240,71 @@ export class GameAudio {
     p.setTargetAtTime(to, this.ctx.currentTime, time);
   }
 
-  private mix(time: number): void {
-    for (const [track, l] of this.layers) this.ramp(l.gain.gain, MIX[this.mood][track], time);
-  }
-
-  private startMusic(): void {
-    if (!this.ctx || this.loops.size < TRACKS.length || this.layers.size) return;
-    const at = this.ctx.currentTime + 0.08; // the two table layers must start on the same sample
-    for (const track of TRACKS) this.startLayer(track, at);
-    this.mix(0.6);
-  }
-
-  private startLayer(track: Track, at = 0): void {
-    const buffer = this.loops.get(track);
-    if (!this.ctx || !this.tone || !buffer) return;
-    const old = this.layers.get(track);
-    const gain = old?.gain ?? this.ctx.createGain();
-    if (!old) {
-      gain.gain.value = 0;
-      gain.connect(this.tone);
-    } else old.src.stop();
-    const src = this.ctx.createBufferSource();
-    src.buffer = buffer;
+  /** Fade from whatever plays into the song of this mood; until that one is loaded, the old one goes on. */
+  private startSong(): void {
+    const song = this.songs.get(this.mood);
+    if (!this.ctx || !this.tone || !song || this.playing?.mood === this.mood) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const fade = this.mood === 'showdown' ? 0.12 : this.mood === 'combat' ? 0.18 : 0.5;
+    if (this.playing) {
+      const { mood, src, gain, zero } = this.playing;
+      const old = this.songs.get(mood)?.loop ?? [src.loopStart, src.loopEnd];
+      let at = now - zero;
+      if (at > old[1]) at = old[0] + ((at - old[1]) % (old[1] - old[0]));
+      const bar = SONGS[mood].bar;
+      this.left.set(mood, old[0] + Math.round((at - old[0]) / bar) * bar);
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setTargetAtTime(0, now, fade);
+      src.stop(now + fade * 6);
+    }
+    const from = SONGS[this.mood].restart ? 0 : Math.max(0, this.left.get(this.mood) ?? 0) % song.loop[1];
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.setTargetAtTime(SONGS[this.mood].level, now, from ? fade : 0.02);
+    gain.connect(this.tone);
+    const src = ctx.createBufferSource();
+    src.buffer = song.buffer;
     src.loop = true;
+    [src.loopStart, src.loopEnd] = song.loop;
     src.connect(gain);
-    src.start(at);
-    this.layers.set(track, { src, gain });
+    src.onended = () => gain.disconnect();
+    src.start(now, from);
+    this.playing = { mood: this.mood, src, gain, zero: now - from };
+  }
+
+  /** Load the song of this mood, then the one likely to come next, and forget the rest. */
+  private async fetchSongs(): Promise<void> {
+    if (!this.cuesDone || this.musicLevel <= 0) return;
+    const mood = this.mood;
+    for (const want of KEEP[mood]) {
+      if (this.closed || this.mood !== mood) return;
+      await this.load(want);
+    }
+    if (this.mood === mood) for (const m of this.songs.keys()) if (!KEEP[mood].includes(m)) this.songs.delete(m);
+  }
+
+  private load(mood: Mood): Promise<void> {
+    const busy = this.loading.get(mood);
+    if (busy) return busy;
+    if (this.songs.has(mood) || !window.OfflineAudioContext) return Promise.resolve();
+    const { loop, spare } = SONGS[mood];
+    const job = decode(audioUrl(mood))
+      .then((buffer): Loaded => ({ buffer, loop }))
+      .catch(async (err): Promise<Loaded> => {
+        console.warn(`Music "${mood}" could not be loaded, using the synthesised one`, err);
+        const buffer = await renderTrack(spare);
+        return { buffer, loop: [0, buffer.duration] };
+      })
+      .then((song) => {
+        if (this.closed) return;
+        this.songs.set(mood, song);
+        if (mood === this.mood) this.startSong();
+      })
+      .catch((err) => console.warn(`Music "${mood}" is off`, err))
+      .finally(() => this.loading.delete(mood));
+    this.loading.set(mood, job);
+    return job;
   }
 
   /** Wait for the title to settle, then effects first, music after. */
@@ -228,22 +312,25 @@ export class GameAudio {
     await breathe(600);
     await this.renderCues();
     this.cuesDone = true;
-    if (this.musicLevel > 0) await this.renderScore();
+    await Promise.all([this.fetchTakes(), this.fetchSongs()]);
   }
 
-  private async renderScore(): Promise<void> {
-    if (!this.cuesDone || this.scoring || !window.OfflineAudioContext) return;
-    this.scoring = true;
-    try {
-      for (const track of TRACKS) {
-        await breathe(30);
-        if (this.closed) return;
-        this.loops.set(track, await renderTrack(track));
-      }
-      this.startMusic();
-    } catch (err) {
-      console.warn('Music could not be rendered, playing without it', err);
-    }
+  /** Recorded effects replace the synthesised ones as they arrive. */
+  private async fetchTakes(): Promise<void> {
+    if (!window.OfflineAudioContext) return;
+    await Promise.all(
+      (Object.keys(TAKES) as CueName[]).map(async (name) => {
+        const take = TAKES[name]!;
+        try {
+          const cue = await renderTake(audioUrl(name), take);
+          if (this.closed) return;
+          this.cues.set(name, cue);
+          this.takes++;
+        } catch (err) {
+          console.warn(`Sound "${name}" could not be loaded, keeping the synthesised one`, err);
+        }
+      }),
+    );
   }
 
   /** Each effect is levelled to its own peak, so the mix is set in one place: `CUES`. */
@@ -262,11 +349,7 @@ export class GameAudio {
         const buf = await ctx.startRendering();
         if (this.closed) return;
         const sides = [buf.getChannelData(0), buf.getChannelData(1)];
-        let peak = 1e-4;
-        for (const d of sides) for (let i = 0; i < d.length; i++) peak = Math.max(peak, Math.abs(d[i]));
-        const gain = CUES[name].level / peak;
-        const fade = 0.02 * RATE;
-        for (const d of sides) for (let i = 0; i < d.length; i++) d[i] *= gain * Math.min(1, (d.length - 1 - i) / fade);
+        mixTo(sides, CUES[name].level, 0.02);
         this.cues.set(name, buf);
       }
     } catch (err) {
@@ -276,6 +359,6 @@ export class GameAudio {
 
   /** For checks: everything that was rendered. */
   get buffers(): ReadonlyMap<string, AudioBuffer> {
-    return new Map<string, AudioBuffer>([...this.cues, ...this.loops]);
+    return new Map<string, AudioBuffer>([...this.cues, ...[...this.songs].map(([m, x]) => [`music-${m}`, x.buffer] as const)]);
   }
 }

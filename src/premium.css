@@ -190,7 +190,7 @@
 /* ---------------------------------------------------------------- hand */
 
 .hand-card {
-  filter: saturate(0.82) brightness(0.86);
+  filter: saturate(0.95) brightness(0.95);
 }
 
 .hand-card canvas {
@@ -937,6 +937,31 @@
   animation: none;
 }
 
+/* a mouse resting on a table card shows it large beside the pointer */
+#card-hover {
+  position: absolute;
+  z-index: 25;
+  width: min(270px, 42vh);
+  pointer-events: none;
+  visibility: hidden;
+}
+
+#card-hover.show {
+  visibility: visible;
+}
+
+#card-hover canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 12px;
+  box-shadow: 0 0 0 3px var(--gold), 0 0 0 5px var(--ink-line), 0 18px 40px rgba(4, 16, 56, 0.6);
+}
+
+#card-hover.board {
+  width: min(400px, 60vh);
+}
+
 /* read out everywhere; drawn only where the card itself is too small to read */
 .peek-note {
   position: absolute;
@@ -1003,6 +1028,79 @@
   left: 0;
 }
 
+/* combat strength: a plate on the foot of the portrait, the breakdown opens with the chip */
+.chip .might {
+  position: absolute;
+  top: 36px;
+  left: 4px;
+  width: 40px;
+  height: 18px;
+  color: #ffffff;
+  background: linear-gradient(180deg, #e8283c, #a30d20);
+  border: 1.5px solid var(--ink-line);
+  border-radius: 6px;
+  font: 400 15px/16px var(--title-font);
+  text-align: center;
+}
+
+.chip .might::before {
+  content: "\2694\FE0E" / "";
+  margin-right: 2px;
+  font: 400 11px/1 sans-serif;
+}
+
+[data-layout="portrait"] .chip .might {
+  top: 35px;
+  left: 1px;
+  width: 31px;
+  font-size: 13px;
+}
+
+/* an open chip lies over the combat panel and the banner */
+#players:has(.chip.open) {
+  z-index: 8;
+}
+
+@media (hover: hover) {
+  #players:has(.chip:hover) {
+    z-index: 8;
+  }
+}
+
+[data-layout="portrait"] .chip.has-hero .chip-more {
+  margin-left: -24px;
+}
+
+.might-parts {
+  margin: 0 0 5px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.might-parts div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.might-parts dt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.might-parts dd {
+  margin: 0;
+  font-weight: 700;
+}
+
+.might-parts .sum {
+  margin-bottom: 2px;
+  color: var(--gold);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.3);
+  font-weight: 700;
+}
+
 :is([data-layout="wide"], [data-layout="short"]) #combat .villain .beat {
   right: 0;
   left: auto;
@@ -1018,6 +1116,27 @@
   [data-layout="portrait"] .chip,
   [data-layout="portrait"] .chip.has-hero {
     padding-left: 7px;
+  }
+
+  [data-layout="portrait"] .chip .might {
+    position: static;
+    flex: none;
+    width: auto;
+    height: 15px;
+    padding: 0 4px;
+    line-height: 13px;
+  }
+
+  [data-layout="portrait"] .chip .might::before {
+    content: none;
+  }
+
+  [data-layout="portrait"] .chip .chip-line {
+    gap: 5px;
+  }
+
+  [data-layout="portrait"] .chip.has-hero .chip-more {
+    margin-left: 0;
   }
 
   #settings .volume,

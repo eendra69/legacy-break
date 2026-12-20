@@ -21,19 +21,29 @@ export interface PeekSources {
 const HOLD = 300;
 /** Pixels the pointer may drift during the hold; more means scrolling or dragging. */
 const DRIFT = 10;
+/** Milliseconds a mouse must rest on a table card before its preview opens. */
+const REST = 180;
 
-/** Hold any card to see it large; slide to another card to switch; let go to close. */
+/** Rest the mouse on a table card for a preview. Hold any card to see it large; slide to another card to switch; let go to close. */
 export class CardPeek {
   private readonly root = document.createElement('div');
   private press: { id: number; x: number; y: number; timer: number; card: PeekCard } | null = null;
   private shown: string | null = null;
+  private readonly hover = document.createElement('div');
+  private hovered: string | null = null;
+  private rest = 0;
   /** The click that follows letting go must not play or pick the card. */
   private swallow = false;
 
   constructor(private readonly src: PeekSources) {
     this.root.id = 'card-peek';
     this.root.setAttribute('role', 'status');
-    document.getElementById('ui')!.append(this.root);
+    this.hover.id = 'card-hover';
+    this.hover.setAttribute('aria-hidden', 'true'); // the hold opens the version that is read out
+    document.getElementById('ui')!.append(this.root, this.hover);
+    document.addEventListener('pointermove', (e) => this.hoverMove(e));
+    document.documentElement.addEventListener('pointerleave', () => this.hoverEnd());
+    window.addEventListener('wheel', () => this.hoverEnd(), { passive: true });
 
     document.addEventListener('pointerdown', (e) => this.down(e));
     document.addEventListener('pointermove', (e) => this.move(e));
@@ -61,7 +71,36 @@ export class CardPeek {
     return el.id === 'game-canvas' ? this.src.fromTable(e.clientX, e.clientY, e.pointerType !== 'mouse') : this.src.fromElement(el);
   }
 
+  private hoverMove(e: PointerEvent): void {
+    window.clearTimeout(this.rest);
+    if (e.pointerType !== 'mouse' || e.buttons || this.press || (e.target as Element).id !== 'game-canvas') return this.hoverEnd();
+    if (this.hovered !== null && this.src.fromTable(e.clientX, e.clientY, false)?.key !== this.hovered) this.hoverEnd();
+    if (this.hovered === null) this.rest = window.setTimeout(() => this.hoverShow(e.clientX, e.clientY), REST);
+  }
+
+  private hoverShow(x: number, y: number): void {
+    // the table may have changed, or a window opened, while the mouse rested
+    const card = document.elementFromPoint(x, y)?.id === 'game-canvas' ? this.src.fromTable(x, y, false) : null;
+    if (!card) return;
+    const pic = cardPicture(card.face());
+    this.hover.classList.toggle('board', pic.width > pic.height);
+    this.hover.replaceChildren(pic);
+    const { offsetWidth: w, offsetHeight: h } = this.hover;
+    const gap = 36;
+    this.hover.style.left = `${x < window.innerWidth / 2 ? Math.min(x + gap, window.innerWidth - w - 12) : Math.max(12, x - gap - w)}px`;
+    this.hover.style.top = `${Math.max(12, Math.min(y - h / 2, window.innerHeight - h - 12))}px`;
+    this.hover.classList.add('show');
+    this.hovered = card.key;
+  }
+
+  private hoverEnd(): void {
+    window.clearTimeout(this.rest);
+    this.hovered = null;
+    this.hover.classList.remove('show');
+  }
+
   private down(e: PointerEvent): void {
+    this.hoverEnd();
     this.swallow = false;
     if (this.press) return this.release(); // a second finger ends the close-up
     if (e.button !== 0) return;

@@ -467,6 +467,85 @@ test('holding a card shows it large, on the hand, the table and the loot window,
   expect(errors).toEqual([]);
 });
 
+test('resting the mouse on a table card previews it beside the pointer, and leaving or pressing closes it', async ({ page }, info) => {
+  test.skip(info.project.name.includes('mobile'), 'needs a mouse');
+  const errors = watchErrors(page);
+  await page.goto('/?seed=5');
+  await page.waitForFunction(() => !!window.__THREE_GAME_TEST_HOOKS__ && '__LB__' in window);
+  const at = await page.evaluate(async () => {
+    const h = window.__THREE_GAME_TEST_HOOKS__!;
+    h.setBotDelay(1e6);
+    await h.setState('combat');
+    const { game, table } = (window as any).__LB__; // eslint-disable-line
+    table.settle(game.camera);
+    const spot = (o: any) => { // eslint-disable-line
+      const p = o.position.clone().project(game.camera);
+      return { x: ((p.x + 1) / 2) * innerWidth, y: ((1 - p.y) / 2) * innerHeight };
+    };
+    return { card: spot(table.cards.get(game.state.combat.villains[0].uid)), board: spot(table.boards[0].mesh) };
+  });
+  const hover = page.locator('#card-hover');
+  for (const p of [at.card, at.board]) {
+    await page.mouse.move(p.x, p.y);
+    await expect(hover).toHaveClass(/show/);
+    const b = (await hover.boundingBox())!;
+    const view = page.viewportSize()!;
+    expect(b.x >= 0 && b.y >= 0 && b.x + b.width <= view.width && b.y + b.height <= view.height).toBe(true);
+    expect(p.x < b.x || p.x > b.x + b.width).toBe(true); // never under the pointer
+    await page.mouse.move(4, 400);
+    await expect(hover).not.toHaveClass(/show/);
+  }
+  await page.mouse.move(at.card.x, at.card.y);
+  await expect(hover).toHaveClass(/show/);
+  await page.mouse.down();
+  await expect(hover).not.toHaveClass(/show/);
+  await expect(page.locator('#card-peek')).toHaveClass(/show/);
+  await page.mouse.up();
+  expect(errors).toEqual([]);
+});
+
+test('every player chip shows combat strength, and opening it lists the parts over the combat panel', async ({ page }) => {
+  const errors = watchErrors(page);
+  await page.goto('/?seed=5');
+  await page.waitForFunction(() => !!window.__THREE_GAME_TEST_HOOKS__ && '__LB__' in window);
+  await page.evaluate(async () => {
+    const h = window.__THREE_GAME_TEST_HOOKS__!;
+    h.setBotDelay(1e6);
+    await h.setState('combat');
+  });
+  for (const [width, height] of [[1440, 900], [1024, 768], [844, 390], [390, 844], [320, 568]]) {
+    await page.setViewportSize({ width, height });
+    await page.mouse.move(width / 2, height - 2);
+    const might = page.locator('.chip .might');
+    await expect(might).toHaveCount(4);
+    // the active fighter's number is the one in the combat panel (nobody helps and no one-shot is out)
+    expect(await might.first().textContent()).toBe(await page.locator('#combat .side:not(.villain) strong').textContent());
+    const box = () => page.locator('.chip').first().evaluate((c) => Math.round(c.getBoundingClientRect().left));
+    const left = await box();
+    const chip = page.locator('.chip').first();
+    await chip.click({ position: { x: 20, y: 14 } });
+    const list = chip.locator('.might-parts');
+    await expect(list).toBeVisible();
+    expect(await box()).toBe(left);
+    const nums = (await list.locator('dd').allTextContents()).map(Number);
+    expect(nums.slice(1).reduce((a, b) => a + b, 0)).toBe(nums[0]);
+    const seen = await list.evaluate((l) =>
+      [...l.querySelectorAll('dd')].every((d) => {
+        const r = d.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+        return !!hit && l.contains(hit) && r.right <= innerWidth;
+      }),
+    );
+    expect(seen, `${width}x${height}`).toBe(true);
+    if (width > 400) {
+      const tops = await page.locator('.chip').evaluateAll((cs) => cs.map((c) => c.getBoundingClientRect().width));
+      expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(2); // opening one leaves the row alone
+    }
+    await chip.click({ position: { x: 20, y: 14 } });
+  }
+  expect(errors).toEqual([]);
+});
+
 test('pause menu freezes the match, saves settings, and can restart or quit', async ({ page }) => {
   const errors = watchErrors(page);
   await page.goto('/?seed=2'); // a rival takes the first turn
@@ -574,19 +653,28 @@ test('music follows the fight and effects play with their moments', async ({ pag
   const errors = watchErrors(page);
   await page.goto('/?seed=5');
   const audio = async () => (await diag(page))?.audio;
-  await expect.poll(async () => (await audio())?.loops, { timeout: 20_000 }).toBe(3);
+  await expect.poll(audio, { timeout: 20_000 }).toMatchObject({ takes: 23, songs: ['title', 'table'] }); // recordings, none on the synth
   expect((await audio()).context).toBe('locked'); // silent until the player presses something
   await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setBotDelay(1e6));
   await page.locator('#start-btn').click();
-  await expect.poll(audio).toMatchObject({ context: 'running', mood: 'table', cues: true, playing: 3, played: { tick: 1, deal: 1 } });
+  await expect.poll(audio).toMatchObject({ context: 'running', mood: 'table', cues: true, playing: 'table', played: { tick: 1, deal: 1 } });
   await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('main'));
   await page.locator('#actions button', { hasText: 'Downtown' }).click();
   await expect.poll(async () => (await audio()).played.alarm).toBe(1);
   await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('combat'));
-  await expect.poll(async () => (await audio()).mood).toBe('combat');
+  await expect.poll(async () => (await audio()).playing).toBe('combat');
   await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('showdown'));
-  await expect.poll(async () => (await audio()).mood).toBe('showdown');
+  await expect.poll(async () => (await audio()).playing, { timeout: 20_000 }).toBe('showdown');
   expect(errors).toEqual([]);
+});
+
+test('without the recordings the game falls back to its synthesised sound', async ({ page }) => {
+  await page.route('**/audio/*.mp3', (r) => r.abort());
+  await page.goto('/?seed=5');
+  const audio = async () => (await diag(page))?.audio;
+  await expect.poll(audio, { timeout: 30_000 }).toMatchObject({ cues: true, takes: 0, songs: ['title', 'table'] });
+  await page.locator('#start-btn').click();
+  await expect.poll(audio).toMatchObject({ context: 'running', playing: 'table', played: { deal: 1 } });
 });
 
 test('the loading screen gives way to the title, and a browser without WebGL gets an explanation', async ({ page }) => {

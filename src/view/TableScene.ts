@@ -80,15 +80,15 @@ const PORTRAIT_SEATS: Seat[] = [
 ];
 /** Table area that must stay in view: cards of all four seats. */
 export const VIEW_BOUNDS = {
-  table: { x: 11.45, back: -7.75, front: 5.6 },
-  portrait: { x: 8.3, back: -9.4, front: 5.6 },
+  table: { x: 11.45, back: -7.75, front: 5.75 },
+  portrait: { x: 8.3, back: -9.4, front: 5.75 },
 };
 /** Tableau card size. Rivals sit farther from the camera, so their cards are larger; each faces its owner. */
-const TABLEAU = { table: { own: 1.2, rival: 1.45 }, portrait: { own: 1.12, rival: 1.38 } };
+const TABLEAU = { table: { own: 1.42, rival: 1.45 }, portrait: { own: 1.3, rival: 1.38 } };
 /** The "Not in use" tag beside a player's carried items. */
 const TAG = { w: 1.62, d: 0.42 };
 /** Mat per seat: width along the seat, depth toward the middle. */
-const MATS = [{ w: 8.6, d: 1.96 }, { w: 9.2, d: 2.3 }, { w: 10.4, d: 2.3 }, { w: 9.2, d: 2.3 }];
+const MATS = [{ w: 8.6, d: 2.24 }, { w: 9.2, d: 2.3 }, { w: 10.4, d: 2.3 }, { w: 9.2, d: 2.3 }];
 /** Mat width of the two rivals that share the back row on upright screens. */
 const BACK_ROW = 8.1;
 /** Player board per seat, as an offset from the seat. Boards lie upright for the viewer, so every Rank can be read. */
@@ -275,7 +275,7 @@ export class TableScene {
 
   private buildLights(): void {
     this.scene.background = new THREE.Color('#1a5fd0');
-    this.scene.fog = new THREE.Fog('#9ed8ff', 26, 48);
+    this.scene.fog = new THREE.Fog('#3a6fb8', 26, 48);
     this.root.add(hocFloor());
     this.root.add(new THREE.HemisphereLight('#e6f3ff', '#ffe2b8', 1.15));
     const key = new THREE.DirectionalLight('#fff1d2', 2.3);
@@ -360,11 +360,11 @@ export class TableScene {
         {
           vec3 ink = diffuseColor.rgb;
           vec3 soft = texture2D(map, vMapUv, 2.2).rgb; // a softer mip drops the fine line work
-          ink = mix(ink, soft, 0.55);
+          ink = mix(ink, soft, 0.75);
           float l = dot(ink, vec3(0.2126, 0.7152, 0.0722));
-          ink = mix(vec3(l), ink, 1.12);
-          ink = mix(ink, vec3(0.36, 0.60, 0.80), 0.14);
-          ink *= 0.9;
+          ink = mix(vec3(l), ink, 1.4);
+          ink = mix(ink, vec3(0.20, 0.42, 0.72), 0.2);
+          ink *= 0.42; // well below the cards, so they are the brightest thing on the table
           vec2 q = (vMapUv - 0.5) * vec2(1.0, 0.92);
           diffuseColor.rgb = max(ink, 0.0) * mix(1.0, 0.6, smoothstep(0.26, 0.72, length(q)));
         }`,
@@ -951,6 +951,8 @@ export class TableScene {
     const front = (player: number) => seat(player).clone().lerp(COMBAT_POS, 0.4);
     let at = 0; // seconds into the sequence
     let lettered = 0; // when the last lettered burst has cleared the pad
+    let ranked = 0; // when the Rank chevrons have had their moment
+    let streets = 0; // and when the districts have
     for (const e of events) {
       if (e.type === 'combatStart') {
         // the dust rises 0.3 s into the clash: line it up with the card landing
@@ -981,16 +983,23 @@ export class TableScene {
         this.sound('ko', at);
         at += 0.3;
       } else if (e.type === 'chaos') {
-        if (e.to > e.from) this.vfx.chaosUp(DISTRICT_POS[e.district], at);
-        else if (e.to < e.from) this.vfx.chaosDown(DISTRICT_POS[e.district], at);
-        if (e.to !== e.from) this.sound(e.to > e.from ? 'chaosUp' : 'chaosDown', at);
+        if (e.to !== e.from) {
+          const t = Math.max(at, lettered, ranked); // after the fight's own fanfare, or nobody hears it
+          if (e.to > e.from) this.vfx.chaosUp(DISTRICT_POS[e.district], t);
+          else this.vfx.chaosDown(DISTRICT_POS[e.district], t);
+          this.sound(e.to > e.from ? 'chaosUp' : 'chaosDown', t);
+          streets = t + 0.7;
+        }
         at += 0.15;
       } else if (e.type === 'rankChange' && e.to > e.from) {
-        this.vfx.rankUp(front(e.player), e.to - e.from, Math.max(at, lettered));
-        this.sound('rankUp', Math.max(at, lettered));
+        const t = Math.max(at, lettered, streets);
+        this.vfx.rankUp(front(e.player), e.to - e.from, t);
+        this.sound('rankUp', t);
+        ranked = t + 0.7;
       } else if (e.type === 'win') {
-        this.vfx.victory(seat(e.player), Math.max(at, lettered));
-        this.sound(e.player === 0 ? 'victory' : 'defeat', Math.max(at, lettered));
+        const t = Math.max(at, lettered, streets);
+        this.vfx.victory(seat(e.player), t);
+        this.sound(e.player === 0 ? 'victory' : 'defeat', t);
       }
     }
   }

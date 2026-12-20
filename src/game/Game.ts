@@ -596,7 +596,7 @@ export class Game {
   private publishDiagnostics(): void {
     const info = this.renderer.info;
     const s = this.state;
-    this.audio.setMood(!s?.combat ? 'table' : s.combat.villains.some((v) => v.uid === s.bossUid) ? 'showdown' : 'combat');
+    this.audio.setMood(!s ? 'title' : !s.combat ? 'table' : s.combat.villains.some((v) => v.uid === s.bossUid) ? 'showdown' : 'combat');
     window.__THREE_GAME_DIAGNOSTICS__ = {
       frame: this.frame,
       phase: s?.phase ?? 'title',

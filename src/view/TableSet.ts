@@ -244,7 +244,7 @@ export function hocFloor(): THREE.Mesh {
   ctx.roundRect(mid - 14.5 * px + 46, mid - 10.6 * px + 30, 29 * px, 21 * px, 60);
   ctx.fill();
   ctx.restore();
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(world, world), new THREE.MeshBasicMaterial({ map: texture(c), fog: false, toneMapped: false }));
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(world, world), new THREE.MeshBasicMaterial({ map: texture(c), color: '#a3b4d0', fog: false, toneMapped: false }));
   m.rotation.x = -Math.PI / 2;
   m.position.set(0, -6, -2.2);
   return m;

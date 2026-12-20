@@ -10,7 +10,7 @@
     "test": "playwright test",
     "verify:visual": "playwright test tests/visual.spec.ts",
     "inspect:canvas": "node scripts/inspect-threejs-canvas.mjs",
-    "test:rules": "vitest run src/rules/tests/rules.test.ts src/rules/tests/content.test.ts src/rules/tests/allies.test.ts src/rules/tests/m3.test.ts src/rules/tests/origins.test.ts src/rules/tests/tutorial.test.ts src/rules/tests/bargain.test.ts src/rules/tests/villainText.test.ts src/rules/tests/villainAbility.test.ts src/rules/tests/levelUp.test.ts src/rules/tests/powers.test.ts src/rules/tests/traps.test.ts",
+    "test:rules": "vitest run src/rules/tests/rules.test.ts src/rules/tests/content.test.ts src/rules/tests/allies.test.ts src/rules/tests/m3.test.ts src/rules/tests/origins.test.ts src/rules/tests/tutorial.test.ts src/rules/tests/bargain.test.ts src/rules/tests/villainText.test.ts src/rules/tests/villainAbility.test.ts src/rules/tests/levelUp.test.ts src/rules/tests/powers.test.ts src/rules/tests/traps.test.ts src/rules/tests/strength.test.ts",
     "sim": "vitest run src/rules/tests/sim.test.ts",
     "report:balance": "vitest run src/rules/tests/balance.report.test.ts --silent=false",
     "typecheck": "tsc --noEmit",

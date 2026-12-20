@@ -1,5 +1,6 @@
 import { DISTRICT_INFO, combatTreasures, def, handLimitFor, heroTotal, notorietyBonus, spotlightHolder, jinxMod, labHardened, surgeReady, unitCard, unitCards, villainAbility, villainTotal } from '../rules/engine';
 import { ORIGINS } from '../rules/origins';
+import { strengthParts } from '../rules/strength';
 import type { Action, GameEvent, GameState } from '../rules/types';
 import { cardBack, cardFace, cardFaceUrl, cardPicture, closeUp, heroBoard, kindLabel, wantArt } from '../view/cardArt';
 import { HERO_BY_ID, HEROES, heroKey, heroUrl, type HeroLook, type HeroPick } from '../view/heroes';
@@ -589,13 +590,17 @@ export class Hud {
         const hero = this.view.heroes[p.id];
         const meter = Array.from({ length: 10 }, (_, i) => `<span class="${i < p.rank ? 'on' : ''}"></span>`).join('');
         const ally = p.ally !== null ? def(s, p.ally).name : '—';
+        const might = strengthParts(s, p.id);
         const unit = unitCards(p).map((u) => def(s, u).name).join(' + ') || '—';
         return `<div class="chip ${p.id === this.view.human ? 'me' : ''} ${p.id === s.active ? 'active' : ''} ${p.id === this.view.waitingOn ? 'thinking' : ''} ${p.id === this.openChip ? 'open' : ''}" data-player="${p.id}">
           ${hero ? `<img class="avatar ${p.side}" alt="" title="${esc(HERO_BY_ID[hero.id].title)}" src="${heroUrl(hero)}" />` : ''}
           <div class="chip-top"><b class="name">${esc(p.name)}</b><span class="rank">R<em>${p.rank}</em></span></div>
           <div class="meter" role="img" aria-label="Hero Rank ${p.rank} of 10">${meter}</div>
-          <div class="chip-line"><span class="hand-count" title="Cards in hand">${p.hand.length}</span><div class="badges">${badges.join('')}</div></div>
+          <div class="chip-line"><span class="might" role="img" aria-label="Combat strength ${might.total}" title="Combat strength">${might.total}</span><span class="hand-count" title="Cards in hand">${p.hand.length}</span><div class="badges">${badges.join('')}</div></div>
           <div class="chip-more">
+            <dl class="might-parts"><div class="sum"><dt>Strength</dt><dd>${might.total}</dd></div>${might.parts
+              .map((x, i) => `<div><dt>${esc(x.label)}</dt><dd>${i && x.value > 0 ? '+' : ''}${x.value}</dd></div>`)
+              .join('')}</dl>
             ${p.origin ? `<div class="chip-ability" title="${esc(ORIGINS[p.origin].text)}">★ ${esc(ORIGINS[p.origin].ability)}</div>` : ''}
             <div class="chip-meta"><span>Unit: ${esc(unit)}</span><span>Ally: ${esc(ally)}</span><span class="side ${p.side}">${p.side === 'hero' ? 'Hero Mode' : 'Secret Identity'}</span></div>
           </div>
