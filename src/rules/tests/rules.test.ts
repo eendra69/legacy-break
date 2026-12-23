@@ -246,14 +246,14 @@ describe('ranks and economy', () => {
 
 describe('winning', () => {
   it('Rank 10 by a kill makes a finalist who must win the Final Showdown', () => {
-    const s = cleanGame();
+    const s = cleanGame(1, { bossLevel: 18 });
     s.players[0].rank = 9;
     stackAlarm(s, 'v_preman');
     let st = passAll(run(s, kick).state).state;
     expect(st.players[0].rank).toBe(10);
     expect(st.players[0].finalist).toBe(true);
     expect(st.winner).toBeNull();
-    // Next own turn: equip and challenge Colonel Rift (level 18).
+    // Next own turn: equip and challenge Colonel Rift (Level 18 in this test).
     st.phase = 'main';
     for (const id of ['i_ion', 'i_exo', 'i_helm']) {
       const uid = give(st, 0, id);

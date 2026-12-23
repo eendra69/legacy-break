@@ -46,9 +46,9 @@ test('title renders the 3D table and starting a match deals a hand', async ({ pa
   await page.waitForTimeout(300);
   expect(Math.abs((await top()) - held)).toBeLessThan(0.5);
   const box = (await page.locator('.prologue-view').boundingBox())!;
-  await page.mouse.move(box.x + 60, box.y + 90);
+  await page.mouse.move(box.x + 60, box.y + box.height - 8);
   await page.mouse.down();
-  await page.mouse.move(box.x + 60, box.y + 40, { steps: 4 });
+  await page.mouse.move(box.x + 60, box.y + box.height - 58, { steps: 4 });
   await page.mouse.up();
   expect(held - (await top())).toBeGreaterThan(40);
   await page.locator('#prologue-pause').click();
@@ -187,7 +187,7 @@ test('final showdown stages the Colonel Rift miniature and unmasks him', async (
   await expect(page.locator('#combat')).toContainText('Colonel Rift');
   await expect(page.locator('#combat .unmasked')).toHaveText('Augustus Kane');
   await expect(page.locator('#rift-reveal')).toContainText('COLONEL RIFT IS AUGUSTUS KANE');
-  await expect(page.locator('[data-testid=villain-total]')).toHaveText('18');
+  await expect(page.locator('[data-testid=villain-total]')).toHaveText('23');
   expect(await canvasIsNonBlank(page)).toMatchObject({ ok: true });
   expect(errors).toEqual([]);
 });
@@ -697,7 +697,7 @@ test('small screens cut off no name, total or instruction', async ({ page }) => 
   for (const [width, height] of [[320, 568], [360, 640], [667, 375]]) {
     await page.setViewportSize({ width, height });
     await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('title'));
-    for (const id of ['#start-btn', '#tutorial-btn', '#settings-btn']) {
+    for (const id of ['#difficulty', '#start-btn', '#tutorial-btn', '#settings-btn']) {
       const box = (await page.locator(id).boundingBox())!;
       expect(box.x, `${id} at ${width}`).toBeGreaterThanOrEqual(0);
       expect(box.x + box.width, `${id} at ${width}`).toBeLessThanOrEqual(width);
@@ -968,4 +968,17 @@ test('a player in their Secret Identity is marked and out of reach of traps', as
   const targets = (await page.locator('.menu-actions button').allTextContents()).join(' ');
   expect(targets).toContain(names[2]);
   expect(targets).not.toContain(names[1]);
+});
+
+test('the difficulty picked on the title is described and remembered', async ({ page }) => {
+  await page.goto('/?seed=5');
+  const level = (id: string) => page.locator(`[data-difficulty=${id}]`);
+  await expect(page.locator('#difficulty button')).toHaveText(['Normal', 'Hard', 'Very Hard']);
+  await expect(level('normal')).toHaveAttribute('aria-checked', 'true');
+  await level('veryHard').click();
+  await expect(level('veryHard')).toHaveAttribute('aria-checked', 'true');
+  await expect(level('normal')).toHaveAttribute('aria-checked', 'false');
+  await expect(page.locator('#difficulty-note')).toContainText('team up against you');
+  await page.reload();
+  await expect(level('veryHard')).toHaveAttribute('aria-checked', 'true');
 });

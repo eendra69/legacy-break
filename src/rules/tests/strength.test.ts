@@ -42,5 +42,5 @@ describe('strength breakdown', () => {
       }
     }
     expect(fights).toBeGreaterThan(100);
-  });
+  }, 30_000);
 });

@@ -1,4 +1,5 @@
 import { DISTRICT_INFO, combatTreasures, def, handLimitFor, hiddenFromTraps, heroTotal, notorietyBonus, spotlightHolder, jinxMod, labHardened, surgeReady, unitCard, unitCards, villainAbility, villainTotal } from '../rules/engine';
+import { DIFFICULTY, type Difficulty } from '../rules/bots';
 import { ORIGINS } from '../rules/origins';
 import { strengthParts } from '../rules/strength';
 import type { Action, GameEvent, GameState } from '../rules/types';
@@ -22,6 +23,7 @@ export interface HudView {
 export interface HudCallbacks {
   onAction(a: Action): void;
   onStart(players: number, hero: HeroPick): void;
+  onDifficulty(d: Difficulty): void;
   onDistrictHover(id: string | null): void;
   onMenu(): void;
   onTutorial(hero: HeroPick): void;
@@ -127,7 +129,7 @@ export class Hud {
     return this.openCard !== null && this.view.legal.some((a) => actionHandCard(this.view.state!, a) === this.openCard);
   }
 
-  constructor(private readonly cb: HudCallbacks) {
+  constructor(private readonly cb: HudCallbacks, private difficulty: Difficulty) {
     this.deal = new Deal(this.modal, (a) => this.cb.onAction(a), () => this.render(this.view));
     $('#log-toggle').addEventListener('click', () => this.logPanel.classList.toggle('open'));
     document.addEventListener('pointerdown', (e) => {
@@ -217,7 +219,11 @@ export class Hud {
           <button type="button" data-count="3" role="radio">3 players</button>
           <button type="button" data-count="4" role="radio">4 players</button>
         </div>
+        <div class="seg" id="difficulty" role="radiogroup" aria-label="Difficulty">${Object.entries(DIFFICULTY)
+          .map(([id, d]) => `<button type="button" role="radio" data-difficulty="${id}" title="${esc(d.note)}">${d.label}</button>`)
+          .join('')}</div>
         </div>
+        <p id="difficulty-note" aria-live="polite"></p>
         </div>
         <div class="title-bar">
           <button type="button" class="primary big" id="start-btn" data-default>Start Match</button>
@@ -234,6 +240,19 @@ export class Hud {
       }),
     );
     mark();
+    const levels = this.modal.querySelectorAll<HTMLButtonElement>('[data-difficulty]');
+    const markLevel = () => {
+      levels.forEach((b) => b.setAttribute('aria-checked', String(b.dataset.difficulty === this.difficulty)));
+      $('#difficulty-note').textContent = DIFFICULTY[this.difficulty].note;
+    };
+    levels.forEach((b) =>
+      b.addEventListener('click', () => {
+        this.difficulty = b.dataset.difficulty as Difficulty;
+        this.cb.onDifficulty(this.difficulty);
+        markLevel();
+      }),
+    );
+    markLevel();
     const heroBtns = this.modal.querySelectorAll<HTMLButtonElement>('[data-hero]');
     const lookBtns = this.modal.querySelectorAll<HTMLButtonElement>('[data-look]');
     let shown: HeroPick | null = null;
@@ -399,7 +418,7 @@ export class Hud {
         <ol class="standings">${ranks
           .map((p) => `<li class="${p.id === s.winner ? 'winner' : ''}"><img alt="" src="${heroUrl(this.view.heroes[p.id])}" /><span>${esc(p.name)}</span><b>Rank ${p.rank}</b></li>`)
           .join('')}</ol>
-        <p class="hint">${s.turn} turns played.</p>
+        <p class="hint">${s.turn} turns played. Difficulty: ${DIFFICULTY[this.difficulty].label}.</p>
         <button type="button" class="primary big" id="again-btn" data-default>Play again</button>
         </div>
         </div>

@@ -438,6 +438,17 @@
   margin: 0;
 }
 
+#difficulty-note {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.2;
+  text-align: center;
+}
+
+.title-options button {
+  white-space: nowrap;
+}
+
 .title-options {
   display: flex;
   flex-wrap: wrap;
@@ -766,7 +777,6 @@
   }
 
   .title-options {
-    flex-wrap: nowrap;
     gap: 8px;
     margin-top: 8px;
   }
@@ -867,9 +877,17 @@
   }
 
   .title-options {
-    flex-wrap: nowrap;
-    gap: 8px;
+    gap: 6px 8px;
     margin-top: 4px;
+  }
+
+  /* no room for the line itself; each button carries it as its tooltip */
+  #difficulty-note {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 
   #ui .title-options button:not(.hand-card):not(.loot-card) {
@@ -1592,4 +1610,27 @@ div.loot-card {
 
 [data-layout="stack"] #actions .group {
   padding-inline: 2px;
+}
+
+/* phones: the difficulty stays in view above the Start bar */
+@media (max-width: 620px) {
+  .prologue-view {
+    height: 74px;
+  }
+
+  #ui #hero-board {
+    width: 86%;
+    margin-inline: auto;
+  }
+}
+
+@media (min-width: 640px) and (max-width: 760px) and (max-height: 559px) {
+  .title-options .seg {
+    gap: 4px;
+  }
+
+  #ui .title-options button:not(.hand-card):not(.loot-card) {
+    padding: 4px 6px;
+    font-size: 12.5px;
+  }
 }

@@ -134,7 +134,7 @@ export const CARD_DEFS: CardDef[] = [
   { id: 'l_steal', deck: 'arsenal', kind: 'levelup', copies: 1, name: 'Stolen Headline', text: 'Steal 1 Rank from a rival: you go up, they go down. Not from a Rank 1 rival, and not to reach Rank 10.', stealRank: true },
 
   // ---------------- BOSS (not in a deck) ----------------
-  { id: 'b_rift', deck: 'alarm', kind: 'villain', copies: 0, name: 'Colonel Rift', text: 'Final Showdown. Bad stuff: lose 1 Rank.', level: 18, treasures: 0, badStuff: { kind: 'loseRank', n: 1 } },
+  { id: 'b_rift', deck: 'alarm', kind: 'villain', copies: 0, name: 'Colonel Rift', text: 'Final Showdown. Bad stuff: lose 1 Rank.', level: 23, treasures: 0, badStuff: { kind: 'loseRank', n: 1 } },
 ];
 
 export const CARD_BY_ID: Record<string, CardDef> = Object.fromEntries(

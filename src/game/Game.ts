@@ -5,13 +5,13 @@ import { assignHeroes, HERO_BY_ID, heroKey, type HeroPick } from '../view/heroes
 import * as THREE from 'three';
 import { Loop } from '../core/Loop';
 import { createRenderer, resizeRenderer, studioEnvironment } from '../core/Renderer';
-import { heuristicBot } from '../rules/bots';
+import { heuristicBot, RIVAL_BOT } from '../rules/bots';
 import { CARD_BY_ID } from '../rules/cards';
 import { ORIGINS } from '../rules/origins';
 import { apply, createGame, isLegal, legalActions, whoActs } from '../rules/engine';
 import type { Action, DistrictId, GameState } from '../rules/types';
 import { GameAudio } from '../audio/GameAudio';
-import { loadSettings, PACE } from '../systems/settings';
+import { loadSettings, PACE, saveSettings } from '../systems/settings';
 import { Tutorial, tutorialBot, tutorialGame } from '../systems/tutorial';
 import { CardPeek, type PeekCard } from '../ui/CardPeek';
 import { Coach } from '../ui/Coach';
@@ -86,6 +86,10 @@ export class Game {
         this.heroPick = pick;
         this.startMatch(n);
       },
+      onDifficulty: (d) => {
+        this.settings.difficulty = d;
+        saveSettings(this.settings);
+      },
       onDistrictHover: (id) => this.table.setHover(id as DistrictId | null),
       onMenu: () => this.openMenu(),
       onTutorial: (pick) => {
@@ -93,7 +97,7 @@ export class Game {
         this.startTutorial();
       },
       onLeave: () => this.quitToTitle(),
-    });
+    }, this.settings.difficulty);
     this.coach = new Coach(
       document.querySelector<HTMLElement>('#ui')!,
       () => {
@@ -319,7 +323,7 @@ export class Game {
     const quick = s.phase === 'combat' && s.combat!.stage === 'fight';
     this.timer = window.setTimeout(() => {
       if (this.hud.deciding) return this.schedule(); // the player is about to answer with a card
-      if (this.state) this.dispatch(this.tutorial ? tutorialBot(this.state, pid) : heuristicBot(this.state, pid));
+      if (this.state) this.dispatch(this.tutorial ? tutorialBot(this.state, pid) : RIVAL_BOT[this.settings.difficulty](this.state, pid));
     }, quick ? wait * 0.5 : wait);
   }
 

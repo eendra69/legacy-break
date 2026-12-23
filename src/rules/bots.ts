@@ -120,7 +120,7 @@ function helpIsMad(s: GameState): boolean {
 }
 
 /** Ask the strongest rival who can turn this fight and whose price we can pay. */
-function askForHelp(s: GameState, pid: number): Action | null {
+function askForHelp(s: GameState, pid: number, haggle: boolean): Action | null {
   if (helpIsMad(s)) return null;
   const c = s.combat!;
   const gap = 1 - margin(s);
@@ -136,7 +136,7 @@ function askForHelp(s: GameState, pid: number): Action | null {
     // a person may hold out for more once; a bot's price is known
     if (before >= (o.isBot ? 1 : 2)) continue;
     const price = helpPrice(s, o.id) + before;
-    const share = before ? total : Math.min(total, Math.max(price, Math.ceil(total / 2)));
+    const share = before ? total : Math.min(total, haggle ? price : Math.max(price, Math.ceil(total / 2)));
     const items: number[] = [];
     for (const u of spare) {
       if (rewardWorth(s, o.id, share, items) >= price) break;
@@ -179,10 +179,6 @@ function makeRoom(s: GameState, p: PlayerState): number | null {
 }
 
 /**
- * Heuristic bot v2: builds its hero, fights when it can win, bargains for help,
- * swaps spare gear, and sabotages players close to winning.
- */
-/**
  * Go undercover while alone in the lead: that is when rivals aim their traps. Hiding all the time
  * loses more fights than it saves cards (artifacts/cover-sim.ts), and the Final Showdown needs every point.
  */
@@ -190,7 +186,32 @@ function wantsCover(s: GameState, p: PlayerState): boolean {
   return s.config.hiddenFromTraps && !p.finalist && p.rank >= 5 && s.players.every((o) => o.id === p.id || o.rank < p.rank);
 }
 
-export const heuristicBot: Bot = (s, pid) => {
+/** How a bot plays. Every bot follows the same rules and sees only its own hand. */
+export interface Style {
+  /** Share of its turns in which it leaves the cards in its hand unplayed. */
+  idle: number;
+  /** Share of the fights it could spoil in which it does so. */
+  meddle: number;
+  /** Offers the lowest price a helper would take, instead of half the loot. */
+  haggle: boolean;
+  /** Teams up with the other bots against the person: spoils their fights first, aims traps at them, helps them only while they are behind. */
+  gang: boolean;
+}
+
+export type Difficulty = 'normal' | 'hard' | 'veryHard';
+
+/** Tuned with artifacts/win-sim.ts: against three rivals an equal player wins about 38%, 24% and 12%. */
+export const DIFFICULTY: Record<Difficulty, { label: string; note: string; style: Style }> = {
+  normal: { label: 'Normal', note: 'Rivals miss chances and rarely spoil your fights.', style: { idle: 0.6, meddle: 0.2, haggle: false, gang: false } },
+  hard: { label: 'Hard', note: 'Rivals use every card they can.', style: { idle: 0, meddle: 1, haggle: false, gang: false } },
+  veryHard: { label: 'Very Hard', note: 'Rivals bargain hard and team up against you.', style: { idle: 0, meddle: 1, haggle: true, gang: true } },
+};
+
+/**
+ * Heuristic bot v2: builds its hero, fights when it can win, bargains for help,
+ * swaps spare gear, and sabotages players close to winning.
+ */
+export const makeBot = (style: Style): Bot => (s, pid) => {
   const acts = legalActions(s, pid);
   const p = s.players[pid];
   const find = (pred: (a: Action) => boolean) => acts.find(pred);
@@ -216,7 +237,7 @@ export const heuristicBot: Bot = (s, pid) => {
 
   if (s.phase === 'helpRequest') {
     const h = s.help!;
-    if (helpIsMad(s)) return { t: 'answerHelp', p: pid, accept: false };
+    if (helpIsMad(s) || (style.gang && !s.players[s.active].isBot && s.players[s.active].rank > p.rank)) return { t: 'answerHelp', p: pid, accept: false };
     const price = helpPrice(s, pid);
     if (rewardWorth(s, pid, h.share, h.items) >= price) return { t: 'answerHelp', p: pid, accept: true };
     return { t: 'answerHelp', p: pid, accept: false, want: price };
@@ -252,7 +273,7 @@ export const heuristicBot: Bot = (s, pid) => {
         .filter((x) => x.m > 0)
         .sort((x, y) => x.cost - y.cost);
       if (boosts.length) return boosts[0].a;
-      if (pid === s.active && c.helper === null) return askForHelp(s, pid) ?? pass;
+      if (pid === s.active && c.helper === null) return askForHelp(s, pid, style.haggle) ?? pass;
       return pass;
     }
     // Opponent: sabotage when the hero is winning and is a threat.
@@ -264,8 +285,8 @@ export const heuristicBot: Bot = (s, pid) => {
       active.rank + gain >= s.config.maxRank - 1 ||
       spotlightHolder(s) === s.active ||
       active.rank > p.rank + 1 ||
-      coin(s, pid, c.oneshots.length + c.villains.length) < 0.25;
-    if (!threat) return pass;
+      (style.gang ? !active.isBot : coin(s, pid, c.oneshots.length + c.villains.length) < 0.25);
+    if (!threat || (style.meddle < 1 && coin({ ...s, rng: 0 }, pid, 31) >= style.meddle)) return pass;
     const sabotage = acts
       .filter((a) => a.t === 'enhance' || a.t === 'wandering' || (a.t === 'oneshot' && a.side === 'villains') || (a.t === 'trap' && a.target === s.active))
       .filter((a) => !(a.t === 'enhance' && (def(s, a.uid).enhance ?? 0) < 0))
@@ -281,6 +302,12 @@ export const heuristicBot: Bot = (s, pid) => {
     const hits = [...heaviest.values()].sort((x, y) => y.hit - x.hit);
     if (hits.reduce((t, x) => t + x.hit, 0) >= m && (c.isShowdown || active.rank >= s.config.maxRank - 3)) return hits[0].a;
     return pass;
+  }
+
+  // an idle turn: straight to the emergency call, with the hand unplayed
+  if (style.idle > 0 && s.phase !== 'postTurn' && coin({ ...s, rng: 0 }, pid, 57) < style.idle) {
+    const call = s.phase === 'main' ? acts.filter((a) => a.t === 'kick') : acts.filter((a) => a.t === 'loot');
+    if (call.length) return call[Math.floor(coin({ ...s, rng: 0 }, pid, 58) * call.length)];
   }
 
   // between fights: build the hero first, whatever the phase.
@@ -332,6 +359,12 @@ export const heuristicBot: Bot = (s, pid) => {
     const trap = find((a) => a.t === 'trap' && a.target === leader.id);
     if (trap) return trap;
   }
+  if (style.gang) {
+    const trap = acts
+      .filter((a): a is Extract<Action, { t: 'trap' }> => a.t === 'trap' && !s.players[a.target].isBot && s.players[a.target].rank >= p.rank - 1)
+      .sort((x, y) => s.players[y.target].rank - s.players[x.target].rank)[0];
+    if (trap) return trap;
+  }
   const trade = offerTrade(s, pid);
   if (trade) return trade;
 
@@ -359,6 +392,15 @@ export const heuristicBot: Bot = (s, pid) => {
     return [...kicks].sort((x, y) => score(y.district!) - score(x.district!))[0];
   }
   return find((a) => a.t === 'kick' || a.t === 'endTurn')!;
+};
+
+/** The reference bot of every simulation. */
+export const heuristicBot: Bot = makeBot(DIFFICULTY.hard.style);
+
+export const RIVAL_BOT: Record<Difficulty, Bot> = {
+  normal: makeBot(DIFFICULTY.normal.style),
+  hard: heuristicBot,
+  veryHard: makeBot(DIFFICULTY.veryHard.style),
 };
 
 /** Fuzzing bot: uniformly random legal actions, biased toward ending phases. */

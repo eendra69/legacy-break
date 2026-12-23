@@ -20,7 +20,7 @@ export const DEFAULT_CONFIG: RulesConfig = {
   finalShowdown: true,
   districts: true,
   maxChaos: 3,
-  bossLevel: 18,
+  bossLevel: 23,
   spotlightMinRank: 6,
   spotlightEnhancerBonus: 2,
   handLimit: 5,
