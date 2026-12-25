@@ -1,6 +1,9 @@
 import { saveSettings, type Settings } from '../systems/settings';
 
 export interface MenuCallbacks {
+  /** Whether the game fills the screen; null where it cannot or need not. */
+  fullScreen(): boolean | null;
+  onFullScreen(): void;
   onChange(s: Settings): void;
   /** The effects slider was let go: play a short sample. */
   onSample(): void;
@@ -29,10 +32,24 @@ export class Menu {
     this.dialog.id = 'menu';
     this.dialog.setAttribute('aria-labelledby', 'menu-title');
     parent.append(this.dialog);
-    this.dialog.addEventListener('close', () => this.cb.onClose());
+    this.dialog.addEventListener('close', () => {
+      if (!this.dialog.open) this.cb.onClose(); // still open: it was only raised, see below
+    });
+    // a page that fills the screen is laid over windows that were already open: put the menu back on top
+    document.addEventListener('fullscreenchange', () => {
+      if (!this.dialog.open) return;
+      this.dialog.close();
+      this.dialog.showModal();
+      const fill = this.dialog.querySelector('[data-menu=fill]');
+      if (fill) fill.textContent = this.fillLabel;
+    });
     this.dialog.addEventListener('pointerdown', (e) => {
       if (e.target === this.dialog) this.close(); // the backdrop
     });
+  }
+
+  private get fillLabel(): string {
+    return this.cb.fullScreen() ? 'Leave full screen' : 'Full screen';
   }
 
   get isOpen(): boolean {
@@ -71,6 +88,7 @@ export class Menu {
           <button type="button" data-menu="quit" data-ask="Lose this match?">Quit to title</button>`
               : ''
           }
+          ${this.cb.fullScreen() === null ? '' : `<button type="button" data-menu="fill">${this.fillLabel}</button>`}
         </div>
       </div>`;
     this.wire();
@@ -122,6 +140,7 @@ export class Menu {
     this.close();
     if (act === 'restart') this.cb.onRestart();
     if (act === 'quit') this.cb.onQuit();
+    if (act === 'fill') this.cb.onFullScreen();
   }
 
   private changed(): void {

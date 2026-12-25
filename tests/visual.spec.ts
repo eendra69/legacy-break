@@ -75,6 +75,77 @@ test('a phone held upright asks to be turned and holds the match, a tablet does 
   expect(errors).toEqual([]);
 });
 
+test('a phone fills the screen when turned or tapped, and leaving it is respected', async ({ page }, info) => {
+  test.skip(info.project.name !== 'mobile-chrome', 'touch screens only');
+  // headless browsers have no bars to hide, so a stand-in keeps the score; `allow` is what the browser would say
+  await page.addInitScript(() => {
+    const w = window as any; // eslint-disable-line
+    w.__asks = 0;
+    w.__allow = false;
+    let full: Element | null = null;
+    const set = (e: Element | null) => {
+      full = e;
+      document.dispatchEvent(new Event('fullscreenchange'));
+    };
+    Object.defineProperty(document, 'fullscreenEnabled', { get: () => true });
+    Object.defineProperty(document, 'fullscreenElement', { get: () => full });
+    document.exitFullscreen = async () => set(null);
+    Element.prototype.requestFullscreen = async function () {
+      w.__asks++;
+      if (!w.__allow) throw new TypeError('needs a gesture');
+      set(this);
+    };
+    ScreenOrientation.prototype.lock = async (to: string) => void (w.__lock = to);
+  });
+  const asks = () => page.evaluate(() => (window as any).__asks as number); // eslint-disable-line
+  const full = () => page.evaluate(() => !!document.fullscreenElement);
+  await page.goto('/?seed=5');
+  await expect(page.locator('#start-btn')).toBeInViewport();
+  await expect(page.locator('#boot')).toHaveCount(0);
+  expect(await asks()).toBe(0); // never without the player
+  await page.evaluate(() => screen.orientation.dispatchEvent(new Event('change')));
+  expect(await asks()).toBe(1); // turned; this browser wants a tap
+  await page.evaluate(() => ((window as any).__allow = true)); // eslint-disable-line
+  await page.locator('[data-hero=kph]').click();
+  await expect.poll(full).toBe(true);
+  expect(await page.evaluate(() => (window as any).__lock)).toBe('landscape'); // eslint-disable-line
+  // the player leaves: taps no longer bring it back, the menu does, and so does turning the phone
+  await page.locator('#settings-btn').click();
+  await page.locator('[data-menu=fill]', { hasText: 'Leave full screen' }).click();
+  await expect.poll(full).toBe(false);
+  await page.locator('[data-hero=legacy]').click();
+  expect(await full()).toBe(false);
+  await page.locator('#settings-btn').click();
+  await page.locator('[data-menu=fill]').click();
+  await expect.poll(full).toBe(true);
+  await page.evaluate(() => document.exitFullscreen());
+  await page.evaluate(() => screen.orientation.dispatchEvent(new Event('change')));
+  await expect.poll(full).toBe(true);
+});
+
+test('the pause menu stays on top when its tap also fills the screen', async ({ page }, info) => {
+  test.skip(info.project.name !== 'mobile-chrome', 'touch screens only');
+  await page.goto('/?seed=5');
+  await page.waitForFunction(() => !!window.__THREE_GAME_TEST_HOOKS__);
+  await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('main'));
+  await page.locator('#menu-btn').click();
+  await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(true); // the real thing, no stand-in
+  // look at the picture itself: a covered dialog still answers to the pointer. The Resume button is yellow
+  const yellow = async () => {
+    const b = (await page.locator('[data-menu=close]').boundingBox())!;
+    const { data, width } = PNG.sync.read(await page.screenshot({ clip: { x: b.x + 12, y: b.y + 9, width: b.width - 24, height: 2 }, scale: 'css' }));
+    let hits = 0;
+    for (let i = 0; i < width; i++) if (data[i * 4] > 200 && data[i * 4 + 1] > 140 && data[i * 4 + 2] < 130) hits++;
+    return hits / width > 0.95; // along the whole button, not on a gold card edge behind it
+  };
+  await expect.poll(yellow).toBe(true);
+  await expect(page.locator('[data-menu=fill]')).toHaveText('Leave full screen');
+  await page.locator('[data-menu=close]').click();
+  await expect(page.locator('#menu')).toBeHidden();
+  await page.locator('#actions [data-district]').first().click(); // the match goes on
+  await expect(page.locator('#actions [data-district]')).toHaveCount(0);
+});
+
 test('title renders the 3D table and starting a match deals a hand', async ({ page }, info) => {
   const errors = watchErrors(page);
   await page.goto('/?seed=7');

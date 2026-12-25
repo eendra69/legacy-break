@@ -124,6 +124,8 @@ export class Game {
     this.menu = new Menu(document.querySelector<HTMLElement>('#ui')!, this.settings, {
       onChange: this.applySettings,
       onSample: () => this.audio.play('sample'),
+      fullScreen: () => (this.turn.canFill ? this.turn.filled : null),
+      onFullScreen: () => this.turn.toggleFill(),
       onRestart: () => (this.tutorial ? this.startTutorial() : this.startMatch(this.state!.players.length)),
       onQuit: () => this.quitToTitle(),
       onClose: () => {
