@@ -439,7 +439,12 @@ test('a match opens with the line-up and the deal, and one press skips each', as
     game.startMatch(3);
   });
   await expect(page.locator('#versus figure')).toHaveCount(3);
-  await expect(page.locator('.hand-card')).not.toHaveCount(0, { timeout: 12000 });
+  await expect.poll(opening, { timeout: 12000 }).toBe(true);
+  await expect.poll(opening, { timeout: 12000 }).toBe(false);
+  await expect(page.locator('.hand-card')).not.toHaveCount(0);
+  // the decks are back on the table before anyone moves
+  const decks = () => page.evaluate(() => Object.values((window as any).__LB__.table.deckStacks as Record<string, { visible: boolean }>).map((d) => d.visible)); // eslint-disable-line
+  await expect.poll(decks).toEqual([true, true]);
   await page.evaluate(() => {
     window.__THREE_GAME_TEST_HOOKS__!.setReducedMotion(true);
     (window as any).__LB__.game.startMatch(4); // eslint-disable-line

@@ -964,6 +964,7 @@ export class TableScene {
       const h = Math.max(0.01, count * 0.012);
       stack.scale.y = h;
       stack.position.y = h / 2;
+      stack.userData.filled = count > 0;
       stack.visible = count > 0;
       const pile = s.discards[deck];
       const top = this.discardTops[deck];
@@ -1676,7 +1677,8 @@ export class TableScene {
     this.updateHalves(dt);
     this.updatePushes(dt);
     this.opening.update(dt);
-    if (this.opening.active) for (const stack of Object.values(this.deckStacks)) stack.visible = false;
+    // the riffled cards stand in for the decks; once they are dealt the decks are back
+    for (const stack of Object.values(this.deckStacks)) stack.visible = !!stack.userData.filled && !this.opening.active;
     for (let i = this.tweens.length - 1; i >= 0; i--) {
       const tw = this.tweens[i];
       if (tw.delay > 0) {
