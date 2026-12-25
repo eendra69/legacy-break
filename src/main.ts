@@ -4,6 +4,8 @@ import '@fontsource/comic-neue/700.css';
 import '@fontsource/comic-neue/700-italic.css';
 import './styles.css';
 import './premium.css';
+import './versus.css';
+import './result.css';
 import { loadRemainingArt, wantArt } from './view/cardArt';
 import { HEROES, heroKey } from './view/heroes';
 import { boot as screen } from './ui/bootScreen';

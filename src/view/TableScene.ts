@@ -3,14 +3,15 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { CARD_BY_ID } from '../rules/cards';
 import { DISTRICT_IDS, DISTRICT_INFO, spotlightHolder, unitCards } from '../rules/engine';
-import type { Action, Deck, DistrictId, GameEvent, GameState } from '../rules/types';
+import type { Action, CardKind, Deck, DistrictId, GameEvent, GameState } from '../rules/types';
 import {
-  arenaSheet, decal, deckEdge, districtPlate, enamel, gold, hocFloor, idleTag, matGlow, matSheet, roundedSlab, tableFrame, traySheet,
+  arenaSheet, decal, deckEdge, districtPlate, enamel, gold, hocFloor, idleTag, matGlow, matSheet, roundedSlab, splitSlab, tableFrame, traySheet,
 } from './TableSet';
 import type { CueName } from '../audio/cues';
 import { cardBack, cardFace, BOARD, heroBoard, rankSpot, PALETTE, TITLE_FONT } from './cardArt';
 import { heroKey, type HeroPick } from './heroes';
 import { CombatVfx } from '../vfx/CombatVfx';
+import { Opening } from './Opening';
 
 // The 3D table for Legacy Break. Reads GameState snapshots (sync) and plays
 // short animations for engine events. It never changes game state.
@@ -55,6 +56,21 @@ const DIE_ROLL = 0.9;
 const SLAM = 0.8;
 /** Seconds between a heavy blow and the short freeze that gives it weight. */
 const HIT_LEAD = 0.06;
+/** Ending a fight: the winner lunges, connects at BLOW, and is home again at LUNGE. */
+const BLOW = 0.3;
+const LUNGE = 0.78;
+/** Seconds between the blow that cuts the villain's card and the lettered burst over it. */
+const CUT_HOLD = 0.36;
+/** The cut runs up to the right across the face; the normal points at the lower piece. */
+const CUT_ANGLE = 0.62;
+const CUT_NORMAL: [number, number] = [Math.sin(CUT_ANGLE), Math.cos(CUT_ANGLE)];
+/** Cards worth a look when played: they face the camera for a beat, then land in this colour. */
+const SHOWN: Partial<Record<CardKind, string>> = { ally: '#1aa8ff', unit: '#2fd07c', teamup: '#ff4fa3', power: '#ffd23a', item: '#ff8a1e' };
+/** Smaller gear is simply put down. */
+const SHOWN_ITEM_BONUS = 3;
+/** Seconds from hand to mat for a shown card: rivals play faster, so turns keep their pace. */
+const SHOW_OWN = 0.85;
+const SHOW_RIVAL = 0.6;
 const DISTRICT_POS: Record<DistrictId, THREE.Vector3> = {
   harbor: new THREE.Vector3(-6.4, 0, -3.0),
   downtown: new THREE.Vector3(0, 0, -3.0),
@@ -109,7 +125,32 @@ interface Tween {
   delay: number;
   /** Rise, hang for a beat, then smack down. */
   slam: boolean;
+  /** Stop here on the way, facing the camera, before landing. */
+  show?: Target;
   onDone?: () => void;
+}
+
+/** A card or board that throws itself at the other side and springs back. */
+interface Lunge {
+  obj: THREE.Object3D;
+  home: THREE.Vector3;
+  /** Kept for cards; a board's own turn is rebuilt every frame. */
+  quat: THREE.Quaternion | null;
+  reach: THREE.Vector3;
+  tilt: number;
+  t: number;
+}
+
+/** One half of a villain card after the cut. */
+interface Half {
+  mesh: THREE.Mesh;
+  pos: THREE.Vector3;
+  quat: THREE.Quaternion;
+  scale: number;
+  /** Way out for this piece, in the plane of the card. */
+  out: THREE.Vector3;
+  side: number;
+  t: number;
 }
 
 interface Pulse {
@@ -129,7 +170,11 @@ const tmpEuler = new THREE.Euler();
 function quat(x: number, y: number, z: number): THREE.Quaternion {
   return new THREE.Quaternion().setFromEuler(tmpEuler.set(x, y, z, 'YXZ'));
 }
+const UP = new THREE.Vector3(0, 1, 0);
+const RIGHT = new THREE.Vector3(1, 0, 0);
 const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
+/** Turns a card's face to the viewer when multiplied onto the camera's rotation. */
+const FACING = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
 const clamp01 = (t: number) => Math.min(1, Math.max(0, t));
 
 function canvasTexture(c: HTMLCanvasElement): THREE.CanvasTexture {
@@ -171,12 +216,21 @@ function prepareGenerated(root: THREE.Object3D, each?: (m: THREE.Mesh) => void):
 export class TableScene {
   readonly root = new THREE.Group();
   private readonly cardGeo = roundedSlab(CARD_SIZE.w, CARD_SIZE.h, CARD_SIZE.d, 0.06);
+  private readonly halfGeo = splitSlab(CARD_SIZE.w, CARD_SIZE.h, CARD_SIZE.d, 0.06, CUT_NORMAL);
   private readonly edgeMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.6 });
   private readonly faceMats = new Map<string, THREE.MeshStandardMaterial>();
   private readonly backMats = new Map<Deck, THREE.MeshStandardMaterial>();
   private readonly cards = new Map<number, THREE.Mesh>();
   private readonly tweens: Tween[] = [];
   private readonly pulses: Pulse[] = [];
+  private readonly lunges: Lunge[] = [];
+  private readonly halves: Half[] = [];
+  private readonly turn = new THREE.Quaternion();
+  private camera: THREE.Camera | null = null;
+  private readonly opening: Opening;
+  /** The camera leaning in on the fight: strongest of the pushes running now, 0 to 1 of the way. */
+  private pushes: { t: number; hold: number; by: number }[] = [];
+  lean = 0;
   private readonly deckStacks: Record<Deck, THREE.Mesh>;
   private readonly discardTops: Record<Deck, THREE.Mesh>;
   private readonly districtBases = new Map<DistrictId, THREE.Mesh>();
@@ -242,7 +296,7 @@ export class TableScene {
   });
   private hit = { wait: 0, hold: 0 };
   /** Cards of the fight in progress, to tell a beaten villain from one that was escaped. */
-  private fight = { uids: new Set<number>(), stage: '' };
+  private fight = { uids: new Set<number>(), villains: [] as number[], team: [] as number[], boss: false, stage: '' };
 
   get reducedMotion(): boolean {
     return this.calm;
@@ -269,6 +323,44 @@ export class TableScene {
     this.buildDrone();
     for (let i = 0; i < 4; i++) this.buildSeat(i);
     this.root.add(this.vfx.root);
+    this.opening = new Opening(this.cardGeo, this.edgeMat, (d) => this.backMat(d), DECK_POS, (name) => this.onSound(name));
+    this.root.add(this.opening.root);
+  }
+
+  /** Riffle both decks and deal to every seat; false when motion is off and there is nothing to wait for. */
+  playOpening(players: number, onDone: () => void): boolean {
+    if (this.reducedMotion) return false;
+    const seats = this.seatOf.slice(0, players).map((i) => this.seats[i].origin.clone().setY(0.5));
+    seats[0].z += 2.6; // toward the player's hand at the edge of the screen
+    this.opening.play(seats, onDone);
+    return true;
+  }
+
+  get isOpening(): boolean {
+    return this.opening.active;
+  }
+
+  skipOpening(): void {
+    this.opening.finish();
+  }
+
+  cancelOpening(): void {
+    this.opening.cancel();
+  }
+
+  private push(by: number, delay: number, hold: number): void {
+    if (!this.reducedMotion) this.pushes.push({ t: -Math.max(0, delay), hold, by });
+  }
+
+  private updatePushes(dt: number): void {
+    this.lean = 0;
+    for (const p of this.pushes) {
+      p.t += dt;
+      const inn = clamp01(p.t / 0.28);
+      const out = clamp01((p.t - 0.28 - p.hold) / 0.6);
+      this.lean = Math.max(this.lean, p.by * inn * inn * (3 - 2 * inn) * (1 - out * out * (3 - 2 * out)));
+    }
+    this.pushes = this.pushes.filter((p) => p.t < 0.88 + p.hold);
   }
 
   // ------------------------------------------------------------ build
@@ -713,7 +805,7 @@ export class TableScene {
   }
 
   /** Bring the table in line with a state snapshot; new or moved cards tween. */
-  sync(s: GameState, last: Action | null): void {
+  sync(s: GameState, last: Action | null, events: GameEvent[] = []): void {
     const n = s.players.length;
     this.seatOf = n === 3 ? [0, 1, 3] : [0, 1, 2, 3];
     for (let i = 0; i < 4; i++) this.seatGroup(i).visible = this.seatOf.includes(i);
@@ -827,14 +919,29 @@ export class TableScene {
               }
             : undefined,
         });
+      } else if (isNew && last && !carried.has(uid) && this.isShown(s.cards[uid])) {
+        const def = CARD_BY_ID[s.cards[uid]];
+        const own = last.p === 0;
+        this.tweenTo(mesh, t, own ? SHOW_OWN : SHOW_RIVAL, 0, {
+          show: this.showPose(t, own),
+          onDone: () => {
+            this.vfx.land(t.pos, tmpEuler.setFromQuaternion(t.quat, 'YXZ').y, t.scale, SHOWN[def.kind]!, def.kind === 'power');
+            this.sound('place');
+          },
+        });
       } else {
         this.tweenTo(mesh, t, 0.55, 1.2);
         if (isNew && last) this.sound('place', this.reducedMotion ? 0 : 0.42);
       }
     }
+    const won = events.some((e) => e.type === 'combatResult' && e.won);
     for (const [uid, mesh] of this.cards) {
       if (targets.has(uid)) continue;
       this.cards.delete(uid);
+      if (won && !this.reducedMotion && uid !== s.bossUid && this.fight.villains.includes(uid)) {
+        this.cutCard(mesh);
+        continue;
+      }
       const deck = CARD_BY_ID[s.cards[uid]].deck;
       const dest = s.discards[deck].includes(uid) ? DISCARD_POS[deck].clone().setY(0.1) : this.seatPoint(0, 0, 3.5, 1).pos;
       const beaten = !s.combat && this.fight.stage === 'fight' && this.fight.uids.has(uid);
@@ -844,6 +951,9 @@ export class TableScene {
       });
     }
     this.fight.uids = new Set(s.combat ? [...s.combat.villains.flatMap((v) => [v.uid, ...v.enhancers]), ...s.combat.oneshots.map((o) => o.uid)] : []);
+    this.fight.villains = s.combat ? s.combat.villains.map((v) => v.uid) : [];
+    if (s.combat) this.fight.boss = s.combat.isShowdown;
+    if (s.combat) this.fight.team = [s.active, ...(s.combat.helper !== null ? [s.combat.helper] : [])];
     this.fight.stage = s.combat?.stage ?? '';
     this.lastPositions = new Map([...targets].map(([u, t]) => [u, t.pos.clone()]));
 
@@ -903,8 +1013,13 @@ export class TableScene {
     t: Target,
     dur: number,
     arc: number,
-    { delay = 0, slam = false, onDone }: { delay?: number; slam?: boolean; onDone?: () => void } = {},
+    { delay = 0, slam = false, show, onDone }: { delay?: number; slam?: boolean; show?: Target; onDone?: () => void } = {},
   ): void {
+    const li = this.lunges.findIndex((l) => l.obj === obj);
+    if (li >= 0) {
+      if (this.lunges[li].home.distanceTo(t.pos) < 0.001) return; // it springs back there by itself
+      this.lunges.splice(li, 1);
+    }
     // already on its way there: let it finish instead of restarting from mid-air
     if (
       !this.reducedMotion &&
@@ -934,8 +1049,96 @@ export class TableScene {
       arc,
       delay,
       slam,
+      show,
       onDone,
     });
+  }
+
+  private isShown(defId: string): boolean {
+    const d = CARD_BY_ID[defId];
+    return !!SHOWN[d.kind] && (d.kind !== 'item' || (d.bonus ?? 0) >= SHOWN_ITEM_BONUS);
+  }
+
+  /** Where a played card holds still for the viewer: over its mat, a little toward the middle. */
+  private showPose(t: Target, own: boolean): Target {
+    const pos = t.pos.clone().lerp(COMBAT_POS, own ? 0.4 : 0.35);
+    pos.y = 2;
+    const facing = this.camera ? this.camera.quaternion.clone().multiply(FACING) : t.quat.clone();
+    return { pos, quat: facing, scale: t.scale * (own ? 1.9 : 1.75) };
+  }
+
+  /** The beaten villain's card: struck, then cut in two pieces that drop off the table. */
+  private cutCard(mesh: THREE.Mesh): void {
+    for (let i = this.tweens.length - 1; i >= 0; i--) if (this.tweens[i].obj === mesh) this.tweens.splice(i, 1);
+    this.root.remove(mesh);
+    this.halfGeo.forEach((geo, i) => {
+      const half = new THREE.Mesh(geo, mesh.material);
+      const side = i === 0 ? 1 : -1;
+      half.castShadow = true;
+      half.position.copy(mesh.position);
+      half.quaternion.copy(mesh.quaternion);
+      half.scale.copy(mesh.scale);
+      this.root.add(half);
+      this.halves.push({
+        mesh: half,
+        pos: mesh.position.clone(),
+        quat: mesh.quaternion.clone(),
+        scale: mesh.scale.x,
+        out: new THREE.Vector3(CUT_NORMAL[0] * side, 0, CUT_NORMAL[1] * side).applyQuaternion(mesh.quaternion),
+        side,
+        t: 0,
+      });
+    });
+    this.vfx.cut(mesh, CUT_ANGLE, BLOW);
+  }
+
+  private updateHalves(dt: number): void {
+    for (let i = this.halves.length - 1; i >= 0; i--) {
+      const h = this.halves[i];
+      h.t += dt;
+      const t = h.t - BLOW;
+      h.mesh.position.copy(h.pos);
+      if (t < 0) {
+        h.mesh.position.x += Math.sin(this.time * 95) * 0.04; // braced for the blow
+        continue;
+      }
+      const k = easeOut(clamp01(t / 0.4));
+      const fall = Math.max(0, t - 0.22);
+      h.mesh.position.addScaledVector(h.out, (0.08 + 0.42 * k) * h.scale);
+      h.mesh.position.y = Math.max(0.1, h.mesh.position.y - 7 * fall * fall);
+      h.mesh.quaternion.copy(h.quat).multiply(this.turn.setFromAxisAngle(UP, -h.side * (0.3 * k + 0.9 * fall)));
+      h.mesh.scale.setScalar(h.scale * (1 - clamp01((t - 0.45) / 0.35) ** 2));
+      if (t >= 0.8) {
+        this.root.remove(h.mesh); // geometry and materials are shared
+        this.halves.splice(i, 1);
+      }
+    }
+  }
+
+  private lunge(obj: THREE.Object3D, to: THREE.Vector3, board: boolean): void {
+    if (this.reducedMotion || !obj.visible || this.lunges.some((l) => l.obj === obj) || this.tweens.some((w) => w.obj === obj)) return;
+    this.lunges.push({ obj, home: obj.position.clone(), quat: board ? null : obj.quaternion.clone(), reach: to.clone().sub(obj.position), tilt: board ? 0.55 : 0.3, t: 0 });
+  }
+
+  /** Draw back, drive in until BLOW, hang for a moment, then spring home. */
+  private updateLunges(dt: number): void {
+    for (let i = this.lunges.length - 1; i >= 0; i--) {
+      const l = this.lunges[i];
+      l.t += dt;
+      const back = -0.07 * Math.sin(Math.PI * clamp01(l.t / 0.16));
+      const k = l.t < BLOW ? back + clamp01((l.t - 0.1) / (BLOW - 0.1)) ** 2 : 1 - easeOut(clamp01((l.t - BLOW - 0.08) / (LUNGE - BLOW - 0.08)));
+      const done = l.t >= LUNGE;
+      l.obj.position.copy(l.home).addScaledVector(l.reach, done ? 0 : k);
+      if (l.quat) l.obj.quaternion.copy(l.quat);
+      if (!done) l.obj.quaternion.premultiply(this.turn.setFromAxisAngle(RIGHT, l.tilt * clamp01(k)));
+      else this.lunges.splice(i, 1);
+    }
+  }
+
+  /** Put every lunging piece back (moved seats, test states). */
+  private endLunges(): void {
+    for (const l of this.lunges) l.t = LUNGE;
+    this.updateLunges(0);
   }
 
   // ------------------------------------------------------------ events
@@ -957,6 +1160,7 @@ export class TableScene {
       if (e.type === 'combatStart') {
         // the dust rises 0.3 s into the clash: line it up with the card landing
         this.vfx.clash(COMBAT_POS, this.bossOnStage ? at : at + SLAM - 0.3);
+        this.push(this.bossOnStage ? 0.16 : 0.08, this.bossOnStage ? at + 0.1 : at + SLAM - 0.28, this.bossOnStage ? 1 : 0.15);
         if (this.bossOnStage) this.sound('boss');
         else this.sound('clash', this.reducedMotion ? 0 : at + SLAM);
       } else if (e.type === 'combatResult') {
@@ -965,8 +1169,23 @@ export class TableScene {
           this.vfx.lightning(COMBAT_POS, at);
           this.sound('lightning', at);
         }
-        if (e.won) this.vfx.win(COMBAT_POS, at);
-        else this.vfx.loss(COMBAT_POS, at);
+        const blow = this.reducedMotion ? 0 : BLOW;
+        this.push(this.fight.boss ? 0.2 : 0.14, at + blow - 0.28, e.won ? CUT_HOLD + 0.3 : 0.45);
+        if (e.won) {
+          const hold = blow ? BLOW + CUT_HOLD : 0.2;
+          for (const p of this.fight.team) this.attack(p);
+          this.vfx.strike(COMBAT_POS, true, at + blow);
+          if (blow) this.sound('slash', at + blow);
+          this.vfx.win(COMBAT_POS, at, hold);
+          at += hold - 0.2;
+        } else {
+          for (const uid of this.fight.villains) {
+            const card = this.cards.get(uid);
+            if (card && !this.bossOnStage) this.lunge(card, card.position.clone().lerp(seat(this.fight.team[0] ?? 0), 0.55).setY(card.position.y), false);
+          }
+          at += blow;
+          this.vfx.loss(COMBAT_POS, at);
+        }
         this.sound(e.won ? 'win' : 'loss', at);
         lettered = at + 1.2;
         at += 0.45;
@@ -1002,6 +1221,16 @@ export class TableScene {
         this.sound(e.player === 0 ? 'victory' : 'defeat', t);
       }
     }
+  }
+
+  /** A hero's board throws itself at the villain. Rivals in the back row have none: a dash speaks for them. */
+  private attack(player: number): void {
+    if (this.reducedMotion) return;
+    const { mesh } = this.boards[this.seatOf[player]];
+    const from = mesh.visible ? mesh.position : this.seats[this.seatOf[player]].origin;
+    const to = from.clone().sub(COMBAT_POS).setY(0).setLength(2.5).add(COMBAT_POS).setY(0.9);
+    if (mesh.visible) this.lunge(mesh, to, true);
+    else this.vfx.dash(from, COMBAT_POS, BLOW - 0.2);
   }
 
   private pulse(at: THREE.Vector3, color: string, grow: number): void {
@@ -1068,6 +1297,7 @@ export class TableScene {
   setPortrait(on: boolean): boolean {
     const next = on ? PORTRAIT_SEATS : TABLE_SEATS;
     if (next === this.seats) return false;
+    this.endLunges();
     this.seats = next;
     this.seats.forEach((seat, i) => {
       const g = this.seatGroup(i);
@@ -1392,6 +1622,10 @@ export class TableScene {
       hc.flip = hc.to;
       if (hc.marker.userData.to) ({ x: hc.x, z: hc.z } = hc.marker.userData.to);
     }
+    for (const h of this.halves) h.t = 9;
+    this.endLunges();
+    this.opening.cancel();
+    this.pushes = [];
     this.update(0, camera);
     this.vfx.clear(); // after the cards land, so their hits are dropped too
     this.sounds = [];
@@ -1415,7 +1649,7 @@ export class TableScene {
       hc.mesh.rotation.x = hc.flip; // over the long edge, so the other side is upright too
       hc.mesh.position.y = 0.05 + Math.sin(hc.flip) * 1.2;
       // the marker is lifted off while the board turns over, and slides to a new Rank
-      hc.marker.visible = hc.mesh.visible && Math.sin(hc.flip) < 0.05;
+      hc.marker.visible = hc.mesh.visible && Math.sin(hc.flip) < 0.05 && !this.lunges.some((l) => l.obj === hc.mesh);
       const to = hc.marker.userData.to as { x: number; z: number } | undefined;
       if (!to) continue;
       const k = 1 - Math.exp(-dt * 7);
@@ -1426,6 +1660,7 @@ export class TableScene {
   }
 
   update(frameDt: number, camera: THREE.Camera): void {
+    this.camera = camera;
     this.time += this.reducedMotion ? 0 : frameDt;
     // hit stop: cards and effects freeze for a few frames on a heavy blow, the shake carries on
     let dt = frameDt;
@@ -1437,6 +1672,11 @@ export class TableScene {
       }
     }
     this.updateBoards(dt);
+    this.updateLunges(dt);
+    this.updateHalves(dt);
+    this.updatePushes(dt);
+    this.opening.update(dt);
+    if (this.opening.active) for (const stack of Object.values(this.deckStacks)) stack.visible = false;
     for (let i = this.tweens.length - 1; i >= 0; i--) {
       const tw = this.tweens[i];
       if (tw.delay > 0) {
@@ -1446,6 +1686,20 @@ export class TableScene {
       }
       tw.t += dt / tw.dur;
       const p = Math.min(1, tw.t);
+      if (tw.show) {
+        // up to the viewer, hold, then smack down
+        const rise = easeOut(clamp01(p / 0.36));
+        const drop = clamp01((p - 0.76) / 0.24) ** 2;
+        tw.obj.position.lerpVectors(tw.fromPos, tw.show.pos, rise).lerp(tw.toPos, drop);
+        tw.obj.quaternion.slerpQuaternions(tw.fromQuat, tw.show.quat, rise).slerp(tw.toQuat, drop);
+        const big = tw.fromScale + (tw.show.scale - tw.fromScale) * rise;
+        tw.obj.scale.setScalar(big + (tw.toScale - big) * drop);
+        if (tw.t >= 1) {
+          this.tweens.splice(i, 1);
+          tw.onDone?.();
+        }
+        continue;
+      }
       let k = easeOut(p);
       let turn = k;
       let lift = Math.sin(Math.PI * p) * 0.5;
@@ -1522,11 +1776,12 @@ export class TableScene {
   }
 
   get animating(): boolean {
-    return this.tweens.length > 0 || this.dieAnim !== null || this.pulses.length > 0 || this.vfx.active || ['enter', 'triumph', 'defeat', 'exit'].includes(this.boss.phase);
+    return this.tweens.length > 0 || this.lunges.length > 0 || this.halves.length > 0 || this.dieAnim !== null || this.pulses.length > 0 || this.vfx.active || ['enter', 'triumph', 'defeat', 'exit'].includes(this.boss.phase);
   }
 
   dispose(): void {
     this.vfx.dispose();
+    this.opening.dispose();
     this.root.traverse((o) => {
       if (o instanceof THREE.Mesh) {
         o.geometry.dispose();

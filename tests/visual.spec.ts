@@ -28,6 +28,14 @@ function watchErrors(page: Page): string[] {
 
 const diag = (page: Page) => page.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__!);
 
+/** Press past the line-up and the deal, as an impatient player would. */
+async function skipIntro(page: Page): Promise<void> {
+  await page.locator('#versus').click();
+  await expect(page.locator('#versus')).toHaveCount(0);
+  const { width, height } = page.viewportSize()!;
+  await page.locator('#game-canvas').click({ position: { x: width / 2, y: height / 2 } });
+}
+
 test('title renders the 3D table and starting a match deals a hand', async ({ page }, info) => {
   const errors = watchErrors(page);
   await page.goto('/?seed=7');
@@ -70,6 +78,7 @@ test('title renders the 3D table and starting a match deals a hand', async ({ pa
   await expect(page.locator('[data-look=f]')).toHaveAttribute('aria-checked', 'true');
   await expect.poll(side).not.toBe(male);
   await page.locator('#start-btn').click();
+  await skipIntro(page);
   await expect(page.locator('#modal')).toBeHidden();
   await expect(page.locator('.hand-card')).not.toHaveCount(0);
   await expect(page.locator('.chip')).toHaveCount(4);
@@ -297,6 +306,140 @@ test('combat VFX play for every outcome, finish, and respect reduced motion', as
   expect(calm.peak).toBeGreaterThan(0); // lettering and Rank chevrons still report the result
   expect(calm.peak).toBeLessThanOrEqual(5);
   expect([calm.done, calm.shown]).toEqual([true, 0]);
+  expect(errors).toEqual([]);
+});
+
+test('a played power is shown, a beaten villain is cut in two, and nothing is left behind', async ({ page }) => {
+  const errors = watchErrors(page);
+  await page.goto('/?seed=5');
+  await page.waitForFunction(() => !!window.__THREE_GAME_TEST_HOOKS__ && '__LB__' in window);
+  const run = (calm: boolean) =>
+    page.evaluate(async (reduced) => {
+      type P = { hand: number[]; rank: number };
+      type S = { cards: Record<number, string>; decks: Record<string, number[]>; players: P[]; combat: { stage: string; priority: number } | null };
+      type Table = { animating: boolean; root: { children: unknown[] }; halves: unknown[]; lunges: unknown[]; tweens: { show?: unknown }[]; boards: { mesh: { position: { x: number; z: number } } }[] };
+      const { game, table } = (window as unknown as { __LB__: { game: { state: S; dispatch(a: object): void }; table: Table } }).__LB__;
+      const h = window.__THREE_GAME_TEST_HOOKS__!;
+      const settled = async () => {
+        const end = performance.now() + 12000;
+        while (table.animating && performance.now() < end) await new Promise((r) => requestAnimationFrame(r));
+        return !table.animating;
+      };
+      h.setBotDelay(1e6);
+      h.setReducedMotion(reduced);
+      await h.setState('main');
+      const s = game.state;
+      const pile = [s.decks.arsenal, s.decks.alarm, ...s.players.map((p) => p.hand)].find((q) => q.some((u) => s.cards[u] === 'p_kilat'))!;
+      const uid = pile.splice(pile.findIndex((u) => s.cards[u] === 'p_kilat'), 1)[0];
+      s.players[0].hand.push(uid);
+      game.dispatch({ t: 'playPower', p: 0, uid });
+      const shown = table.tweens.some((t) => t.show);
+      const landed = await settled();
+      await h.setState('combat');
+      const home = { ...table.boards[0].mesh.position };
+      const before = table.root.children.length;
+      game.state.players[0].rank = 30;
+      for (let i = 0; i < 8 && game.state.combat?.stage === 'fight'; i++) game.dispatch({ t: 'pass', p: game.state.combat.priority });
+      const cut = [table.halves.length, table.lunges.length];
+      const done = await settled();
+      const at = table.boards[0].mesh.position;
+      return { shown, landed, cut, done, left: table.root.children.length - before, off: Math.hypot(at.x - home.x, at.z - home.z) };
+    }, calm);
+  // the villain card itself is gone, so one child fewer than during the fight
+  expect(await run(false)).toEqual({ shown: true, landed: true, cut: [2, 1], done: true, left: -1, off: 0 });
+  expect(await run(true)).toEqual({ shown: false, landed: true, cut: [0, 0], done: true, left: -1, off: 0 });
+  expect(errors).toEqual([]);
+});
+
+test('a match opens with the line-up and the deal, and one press skips each', async ({ page }) => {
+  const errors = watchErrors(page);
+  await page.goto('/?seed=5');
+  await page.waitForFunction(() => !!window.__THREE_GAME_TEST_HOOKS__ && '__LB__' in window);
+  await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setBotDelay(1e6));
+  // the panels wait for the press, however busy the machine is
+  await page.evaluate(() => {
+    const v = (window as any).__LB__.game.versus; // eslint-disable-line
+    (window as any).__play = v.play; // eslint-disable-line
+    v.play = (kind: string, who: unknown[]) => (window as any).__play.call(v, kind, who, 1e3); // eslint-disable-line
+  });
+  const opening = () => page.evaluate(() => (window as unknown as { __LB__: { table: { isOpening: boolean } } }).__LB__.table.isOpening);
+  await page.locator('#start-btn').click();
+  await expect(page.locator('#versus figure')).toHaveCount(4);
+  await expect(page.locator('#versus figure.you b')).toHaveText('You');
+  // every name is on the screen
+  const box = page.viewportSize()!;
+  for (const b of await page.locator('#versus figcaption b').all()) {
+    await expect.poll(async () => { const r = (await b.boundingBox())!; return r.x >= 0 && r.y >= 0 && r.x + r.width <= box.width && r.y + r.height <= box.height; }).toBe(true);
+  }
+  await page.locator('#versus').click();
+  await expect(page.locator('#versus')).toHaveCount(0);
+  expect(await opening()).toBe(true);
+  await expect(page.locator('.hand-card')).toHaveCount(0);
+  await page.locator('#game-canvas').click({ position: { x: box.width / 2, y: box.height / 2 } });
+  await expect.poll(opening).toBe(false);
+  await expect(page.locator('.hand-card')).not.toHaveCount(0);
+
+  // the first Final Showdown of a finalist opens with a duel; a key skips it and the fight is on
+  await page.evaluate(async () => {
+    await window.__THREE_GAME_TEST_HOOKS__!.setState('main');
+    const { game } = (window as any).__LB__; // eslint-disable-line
+    game.state.players[0].rank = 10;
+    game.state.players[0].finalist = true;
+    game.dispatch({ t: 'kick', p: 0 });
+  });
+  await expect(page.locator('#versus.duel')).toContainText('Colonel Rift');
+  await page.keyboard.press('Space');
+  await expect(page.locator('#versus')).toHaveCount(0);
+  await expect(page.locator('#rift-reveal')).toContainText('AUGUSTUS KANE');
+  await expect(page.locator('#actions button').first()).toBeVisible();
+
+  // left alone, a new match gets going by itself; with motion off there is nothing to wait for
+  await page.evaluate(() => {
+    const { game } = (window as any).__LB__; // eslint-disable-line
+    game.versus.play = (window as any).__play; // eslint-disable-line
+    game.startMatch(3);
+  });
+  await expect(page.locator('#versus figure')).toHaveCount(3);
+  await expect(page.locator('.hand-card')).not.toHaveCount(0, { timeout: 12000 });
+  await page.evaluate(() => {
+    window.__THREE_GAME_TEST_HOOKS__!.setReducedMotion(true);
+    (window as any).__LB__.game.startMatch(4); // eslint-disable-line
+  });
+  await expect(page.locator('.chip')).toHaveCount(4);
+  await expect(page.locator('#versus')).toHaveCount(0);
+  expect(await opening()).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+test('the result puts the leader first, counts every Rank up once, and stands still with motion off', async ({ page }) => {
+  const errors = watchErrors(page);
+  await page.goto('/?seed=5');
+  await page.waitForFunction(() => !!window.__THREE_GAME_TEST_HOOKS__ && '__LB__' in window);
+  await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('gameOver'));
+  const ranks = (await diag(page)).ranks as number[];
+  const winner = (await diag(page)).winner as number;
+  await expect(page.locator('.standings li')).toHaveCount(4);
+  await expect(page.locator('.standings li').first()).toHaveClass('winner');
+  // readers get the final Rank at once, the counter arrives at the same number
+  await expect(page.locator('.standings li').first()).toContainText(`Rank ${ranks[winner]}`);
+  const shown = () => page.locator('.standings .count').evaluateAll((els) => els.map((x) => Number(getComputedStyle(x).getPropertyValue('--shown-rank'))));
+  await expect.poll(async () => (await shown()).sort((a, b) => a - b)).toEqual([...ranks].sort((a, b) => a - b));
+  await expect(page.locator('.crown')).toBeVisible();
+  // drawing the screen again does not start it over
+  const same = await page.evaluate(() => {
+    const before = document.querySelector('.standings');
+    (window as any).__LB__.game.refresh(); // eslint-disable-line
+    return before === document.querySelector('.standings');
+  });
+  expect(same).toBe(true);
+  const running = await page.evaluate(async () => {
+    const h = window.__THREE_GAME_TEST_HOOKS__!;
+    h.setReducedMotion(true);
+    await h.setState('gameOver');
+    return document.querySelector('.modal-card')!.getAnimations({ subtree: true }).filter((a) => a.playState === 'running').length;
+  });
+  expect(running).toBe(0);
+  await expect(page.locator('#again-btn')).toBeInViewport();
   expect(errors).toEqual([]);
 });
 
@@ -657,6 +800,7 @@ test('music follows the fight and effects play with their moments', async ({ pag
   expect((await audio()).context).toBe('locked'); // silent until the player presses something
   await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setBotDelay(1e6));
   await page.locator('#start-btn').click();
+  await skipIntro(page);
   await expect.poll(audio).toMatchObject({ context: 'running', mood: 'table', cues: true, playing: 'table', played: { tick: 1, deal: 1 } });
   await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('main'));
   await page.locator('#actions button', { hasText: 'Downtown' }).click();
@@ -674,6 +818,7 @@ test('without the recordings the game falls back to its synthesised sound', asyn
   const audio = async () => (await diag(page))?.audio;
   await expect.poll(audio, { timeout: 30_000 }).toMatchObject({ cues: true, takes: 0, songs: ['title', 'table'] });
   await page.locator('#start-btn').click();
+  await skipIntro(page);
   await expect.poll(audio).toMatchObject({ context: 'running', playing: 'table', played: { deal: 1 } });
 });
 
@@ -920,6 +1065,7 @@ test('the title does not wait for card pictures, the deal waits for its own, and
   hand = [...asked];
   open();
   await expect(page.locator('#boot')).toHaveCount(0, { timeout: 15000 });
+  await skipIntro(page);
   await expect(page.locator('.hand-card')).toHaveCount(9);
   const art = () => page.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__!.cardArt!.length);
   const before = await art();

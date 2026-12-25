@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { comicMaterial, type ComicShader } from './ComicShaders';
+import { comicMaterial, EDGE_PLANE, type ComicShader } from './ComicShaders';
 import { burstTexture, puffTexture, type BurstLook } from './ComicTextures';
 
 // Comic-style combat VFX. Flat ink-outlined shapes instead of glow: the table is bright, so
@@ -115,6 +115,8 @@ export class CombatVfx {
   private readonly curtains: ShaderFx[];
   private readonly rays: ShaderFx[];
   private readonly bolts: ShaderFx[];
+  private readonly edges: ShaderFx[];
+  private readonly cuts: ShaderFx[];
   private readonly shaderPools: ShaderFx[][];
   private readonly pools: { live: boolean }[][];
   private readonly boltPos: THREE.BufferAttribute;
@@ -169,7 +171,9 @@ export class CombatVfx {
     const boltGeo = this.boltGeometry();
     this.boltPos = boltGeo.getAttribute('position') as THREE.BufferAttribute;
     this.bolts = this.shaderPool(1, 'bolt', boltGeo, 14);
-    this.shaderPools = [this.cracks, this.flames, this.curtains, this.rays, this.bolts];
+    this.edges = this.shaderPool(2, 'edge', new THREE.PlaneGeometry(EDGE_PLANE.w, EDGE_PLANE.d).rotateX(-Math.PI / 2), 3);
+    this.cuts = this.shaderPool(2, 'cut', new THREE.PlaneGeometry(2.5, 0.2).rotateX(-Math.PI / 2).translate(0, 0.03, 0), 15);
+    this.shaderPools = [this.cracks, this.flames, this.curtains, this.rays, this.bolts, this.edges, this.cuts];
     this.pools = [this.cues, this.shards, this.puffs, this.streaks, this.chevrons, this.bursts, ...this.shaderPools];
   }
 
@@ -200,10 +204,35 @@ export class CombatVfx {
     this.onShake(0.3);
   }
 
-  /** Win: lines pull in, a short hold, then a lettered burst throws gold and red shards. */
-  win(at: THREE.Vector3, delay = 0): void {
+  /** An important card lands on a mat: its outline races outward in the colour of its kind. */
+  land(at: THREE.Vector3, yaw: number, size: number, color: string, electric: boolean): void {
+    if (this.reducedMotion) return;
+    const f = this.take(this.edges, electric ? 0.62 : 0.5);
+    f.mesh.position.copy(at).y = 0.08;
+    f.mesh.rotation.set(0, yaw, 0);
+    f.mesh.scale.setScalar(size);
+    f.mesh.material.uniforms.uColor.value.set(color);
+    f.mesh.material.uniforms.uJag.value = electric ? 1 : 0;
+  }
+
+  /** One stroke across a standing card; `angle` is the slope of the cut on its face. */
+  cut(card: THREE.Object3D, angle: number, delay: number): void {
+    if (this.reducedMotion) return;
+    const f = this.take(this.cuts, 0.4, delay);
+    f.mesh.position.copy(card.position);
+    f.mesh.quaternion.copy(card.quaternion).multiply(this.q.setFromAxisAngle(UP, angle));
+    f.mesh.scale.copy(card.scale);
+  }
+
+  /** The body blow that ends a fight, `delay` seconds from now. */
+  strike(at: THREE.Vector3, heroes: boolean, delay: number): void {
+    this.cue(delay, () => this.boost(at, heroes));
+  }
+
+  /** Win: lines pull in, the blow lands during the hold, then a lettered burst throws gold and red shards. */
+  win(at: THREE.Vector3, delay = 0, hold = 0.2): void {
     this.cue(delay, () => this.converge(at, 22, '#ff8a1e', 0.24));
-    this.cue(delay + 0.2, () => {
+    this.cue(delay + hold, () => {
       this.burst('win', at, 5.2, 1.15, false);
       this.explode(at, 34, 5.5, ['#ffd23a', '#ff8a1e', '#ff4a3d', '#ffffff']);
       this.onShake(0.3);

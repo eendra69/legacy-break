@@ -1,7 +1,7 @@
 import { QA } from '../utils/qa';
 import { boot } from '../ui/bootScreen';
 import { cardArtLoaded, cardFace, closeUp, hasArt, heroArtLoaded, heroBoard, kindLabel, loadRemainingArt, setLateArtHandler, wantArt } from '../view/cardArt';
-import { assignHeroes, HERO_BY_ID, heroKey, type HeroPick } from '../view/heroes';
+import { assignHeroes, HERO_BY_ID, heroKey, heroUrl, type HeroPick } from '../view/heroes';
 import * as THREE from 'three';
 import { Loop } from '../core/Loop';
 import { createRenderer, resizeRenderer, studioEnvironment } from '../core/Renderer';
@@ -18,6 +18,7 @@ import { Coach } from '../ui/Coach';
 import { Hud } from '../ui/Hud';
 import { Menu } from '../ui/Menu';
 import { layoutFor } from '../ui/layout';
+import { Versus, type Fighter } from '../ui/Versus';
 import { TableScene, VIEW_BOUNDS } from '../view/TableScene';
 
 const HUMAN = 0;
@@ -52,6 +53,12 @@ export class Game {
   private seed = Number(params.get('seed') ?? Math.floor(Math.random() * 1e9));
   private botDelay = params.has('fast') ? 30 : 700;
   private paused = false;
+  private readonly versus = new Versus(document.querySelector<HTMLElement>('#ui')!);
+  /** Finalists whose first duel with Colonel Rift has had its panels. */
+  private readonly dueled = new Set<number>();
+  /** The middle of the fight, where the camera leans in. */
+  private readonly camFocus = new THREE.Vector3(0, 0.6, 0.8);
+  private readonly camLook = new THREE.Vector3();
   /** Counts deals, so only the last start pressed begins. */
   private dealing = 0;
   /** Set while a deal waits for its pictures: 'pause' if the player asked for the menu meanwhile. */
@@ -121,7 +128,7 @@ export class Game {
     document.addEventListener('click', this.onClick, true);
     document.addEventListener('visibilitychange', this.onHidden);
     canvas.addEventListener('pointermove', (e) => this.onPointer(e, false));
-    canvas.addEventListener('click', (e) => this.onPointer(e, true));
+    canvas.addEventListener('click', (e) => (this.table.isOpening ? this.table.skipOpening() : this.onPointer(e, true)));
     new CardPeek({
       fromElement: (el) => {
         const id = this.hud.cardOf(el);
@@ -213,23 +220,52 @@ export class Game {
       boot.hide();
       if (deal !== this.dealing) return; // another start was pressed meanwhile
     }
-    const pause = this.waiting && (this.waiting === 'pause' || document.hidden);
+    const asked = this.waiting;
+    if (!lesson && asked !== 'pause' && !document.hidden && this.showy) {
+      this.waiting = 'deal';
+      this.clearTimer(); // a match that is being replaced stands still behind the panels
+      await this.versus.play('intro', state.players.map((p) => this.fighter(p.id, p.name)), 1 / PACE[this.settings.speed].motion);
+      if (deal !== this.dealing) return;
+    }
+    const pause = (asked || this.waiting) && (asked === 'pause' || this.waiting === 'pause' || document.hidden);
     this.waiting = null;
     this.tutorial = lesson;
     this.begin(state);
     if (pause) this.openMenu();
   }
 
+  /** Intros play in a normal match; not with motion off or in the sped-up test mode. */
+  private get showy(): boolean {
+    return !this.table.reducedMotion && !params.has('fast');
+  }
+
+  private fighter(pid: number, name: string): Fighter {
+    const pick = this.heroes[pid];
+    const h = HERO_BY_ID[pick.id];
+    return { name, title: h.title, art: heroUrl(pick), color: h.color.base, focus: 16, you: pid === HUMAN };
+  }
+
   private begin(state: GameState): void {
     this.clearTimer();
+    this.dueled.clear();
+    this.table.cancelOpening();
     this.state = state;
     this.hud.hideModal();
     this.table.hideDie();
     this.table.vfx.clear();
     this.table.sync(this.state, null);
+    const go = () => {
+      this.refresh();
+      this.schedule();
+    };
+    this.hud.clearMatch();
+    this.table.setDistrictChoice(false);
+    if (this.showy && this.table.playOpening(state.players.length, go)) {
+      this.publishDiagnostics();
+      return;
+    }
     this.audio.play('deal');
-    this.refresh();
-    this.schedule();
+    go();
   }
 
   /** Pause the match (or just show settings on the title). Closing the menu resumes. */
@@ -244,7 +280,7 @@ export class Game {
   }
 
   private get halted(): boolean {
-    return this.paused || this.menu.isOpen;
+    return this.paused || this.menu.isOpen || this.versus.isOpen;
   }
 
   private quitToTitle(): void {
@@ -266,19 +302,34 @@ export class Game {
     this.state = r.state;
     this.tutorial?.follow(r.state);
     if (a.t === 'kick') this.table.hideDie();
-    this.table.sync(this.state, a);
+    this.table.sync(this.state, a, r.events);
     this.table.onEvents(r.events);
     for (const e of r.events) if (e.type === 'answer' && e.from === HUMAN && !this.tutorial) this.hud.showAnswer(r.state, e);
     for (const e of r.events) if (e.type === 'reveal' && e.player === HUMAN) this.hud.showReveal(r.state, e.target, e.uid);
     this.audio.onAction(a, a.p === HUMAN);
     if (before !== HUMAN && r.state.active === HUMAN && r.state.phase !== 'gameOver') this.audio.play('yourTurn');
+    const duel = r.state.combat?.isShowdown && r.events.some((e) => e.type === 'combatStart') && !this.dueled.has(r.state.active);
+    if (duel && this.showy) {
+      const p = r.state.players[r.state.active];
+      this.dueled.add(p.id);
+      this.clearTimer();
+      const rift: Fighter = { name: 'Colonel Rift', title: `Level ${r.state.config.bossLevel}`, art: `${import.meta.env.BASE_URL}cards/b_rift.webp`, color: '#4a1590', focus: 20 };
+      this.audio.play('lightning');
+      // the table holds still behind the panels: he rises from the portal once they are gone
+      void this.versus.play('duel', [this.fighter(p.id, p.name), rift], 1 / PACE[this.settings.speed].motion).then(() => {
+        if (this.state !== r.state) return;
+        this.refresh();
+        this.schedule();
+      });
+      return;
+    }
     const finale = r.events.some((e) => e.type === 'win') && !this.table.reducedMotion;
     this.refresh(finale ? FINALE_MS / PACE[this.settings.speed].motion : 0);
     this.schedule();
   }
 
   private humanAction(a: Action): void {
-    if (!this.state || this.halted || !isLegal(this.state, a)) return;
+    if (!this.state || this.halted || this.table.isOpening || !isLegal(this.state, a)) return;
     if (this.tutorial && !this.legalForHuman().some((x) => JSON.stringify(x) === JSON.stringify(a))) return;
     this.dispatch(a);
   }
@@ -304,7 +355,7 @@ export class Game {
   private schedule(): void {
     this.clearTimer();
     const s = this.state;
-    if (!s || this.halted) return;
+    if (!s || this.halted || this.table.isOpening) return;
     const pid = whoActs(s);
     if (pid === null) return;
     const wait = this.botDelay * PACE[this.settings.speed].wait;
@@ -444,9 +495,9 @@ export class Game {
     this.frame++;
     resizeRenderer(this.renderer, this.camera, 2);
     this.frameCamera();
-    this.camera.position.copy(this.camBase);
+    this.camera.position.copy(this.camBase).lerp(this.camFocus, this.table.lean);
     this.table.update(this.halted ? 0 : dt * PACE[this.settings.speed].motion, this.camera);
-    this.camera.lookAt(this.camTarget);
+    this.camera.lookAt(this.camLook.copy(this.camTarget).lerp(this.camFocus, this.table.lean * 2));
     if (this.frame % 15 === 0) this.publishDiagnostics();
   }
 
@@ -460,6 +511,7 @@ export class Game {
       setState: async (name: string) => {
         await Promise.all([this.table.ready, loadRemainingArt()]);
         this.clearTimer();
+        this.table.cancelOpening();
         if (name === 'title') {
           this.state = null;
           this.hud.showTitle();
@@ -575,6 +627,7 @@ export class Game {
         } else {
           throw new Error(`Unknown test state: ${name}`);
         }
+        this.versus.skip();
         this.refresh();
         this.table.settle(this.camera);
         this.hud.settle();

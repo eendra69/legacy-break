@@ -626,6 +626,12 @@ button {
   align-self: flex-end;
 }
 
+/* the real total steps aside while a stand-in counts up to it */
+#combat .side .counted {
+  position: absolute;
+  clip-path: inset(50%);
+}
+
 #combat .beat {
   position: absolute;
   bottom: 2px;

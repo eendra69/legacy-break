@@ -45,7 +45,31 @@ function outline(w: number, d: number, r: number, steps: number): [number, numbe
 
 /** A slab with rounded corners. Material slots match BoxGeometry: 0 edge, 2 top, 3 bottom. */
 export function roundedSlab(w: number, h: number, d: number, r: number, steps = 5): THREE.BufferGeometry {
+  return prism(outline(w, d, r, steps), w, h, d);
+}
+
+/** The same slab cut in two along a straight line through its middle; `n` points at the first piece. */
+export function splitSlab(w: number, h: number, d: number, r: number, n: [number, number], steps = 5): [THREE.BufferGeometry, THREE.BufferGeometry] {
   const pts = outline(w, d, r, steps);
+  const piece = (sign: number): THREE.BufferGeometry => {
+    const depth = ([x, z]: [number, number]) => sign * (x * n[0] + z * n[1]);
+    const out: [number, number][] = [];
+    pts.forEach((p, i) => {
+      const q = pts[(i + 1) % pts.length];
+      const a = depth(p);
+      const b = depth(q);
+      if (a >= 0) out.push(p);
+      if (a * b < 0) out.push([p[0] + ((q[0] - p[0]) * a) / (a - b), p[1] + ((q[1] - p[1]) * a) / (a - b)]);
+    });
+    return prism(out, w, h, d);
+  };
+  return [piece(1), piece(-1)];
+}
+
+/** Upright prism over a convex outline, textured as part of a w × d card. */
+function prism(pts: [number, number][], w: number, h: number, d: number): THREE.BufferGeometry {
+  const cx = pts.reduce((t, p) => t + p[0], 0) / pts.length;
+  const cz = pts.reduce((t, p) => t + p[1], 0) / pts.length;
   const n = pts.length;
   const pos: number[] = [];
   const nor: number[] = [];
@@ -55,9 +79,9 @@ export function roundedSlab(w: number, h: number, d: number, r: number, steps = 
   const cap = (y: number, up: number) => {
     const from = pos.length / 3;
     const first = idx.length;
-    pos.push(0, y, 0);
+    pos.push(cx, y, cz);
     nor.push(0, up, 0);
-    uv.push(0.5, 0.5);
+    uv.push(cx / w + 0.5, (-up * cz) / d + 0.5);
     for (const [x, z] of pts) {
       pos.push(x, y, z);
       nor.push(0, up, 0);

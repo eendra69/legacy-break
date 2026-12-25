@@ -41,6 +41,10 @@ const $ = <T extends HTMLElement>(sel: string) => {
 const LIFT = 1.4;
 /** Milliseconds a combat total keeps beating after it changes. */
 const BEAT_MS = 900;
+/** End screen, seconds after the panel appears: first row, gap between rows, and how long a Rank counts. */
+const STANDINGS = { from: 0.5, gap: 0.2, count: 0.5 };
+/** Milliseconds a combat total takes to count to its new value. */
+const COUNT_MS = 420;
 
 /** Lore name, revealed only in the Final Showdown (shared universe with Halcyon). */
 const RIFT_TRUE_NAME = 'Augustus Kane';
@@ -107,6 +111,8 @@ export class Hud {
   private heroPick: HeroPick = { id: 'legacy', look: 'm' };
   private revealedCombat = -1;
   private revealTimer = 0;
+  /** The finished match whose result is on the screen. */
+  private shownOver: GameState | null = null;
   private toastTimer = 0;
   private openCard: number | null = null;
   private openChip: number | null = null;
@@ -116,7 +122,7 @@ export class Hud {
   private calm = false;
   /** Last totals shown in the combat panel, and the beats still playing on them. */
   private totals: { hero: number; villain: number; winning: boolean } | null = null;
-  private beats: Partial<Record<'hero' | 'villain' | 'lead', { delta: number; at: number }>> = {};
+  private beats: Partial<Record<'hero' | 'villain' | 'lead', { delta: number; at: number; from: number }>> = {};
 
   /** The card a page element stands for (hand, loot window), for the close-up. */
   cardOf(el: Element): string | null {
@@ -178,7 +184,7 @@ export class Hud {
   // ------------------------------------------------------------ modal states
 
   /** Wipe the last match off the screen. */
-  private clearMatch(): void {
+  clearMatch(): void {
     this.view = { ...this.view, state: null, legal: [], waitingOn: null };
     this.closeMenu();
     this.combat.hidden = true;
@@ -402,21 +408,28 @@ export class Hud {
   }
 
   private showGameOver(s: GameState): void {
+    if (this.shownOver === s && !this.modal.hidden && this.modal.classList.contains('over')) return; // do not replay it
+    this.shownOver = s;
     const w = s.players[s.winner!];
     const youWon = s.winner === this.view.human;
     this.modal.hidden = false;
     this.modal.className = `modal over ${youWon ? 'win' : 'lose'}`;
     this.modal.style.setProperty('--finale', `${this.view.finaleMs ?? 0}ms`);
-    const ranks = [...s.players].sort((a, b) => b.rank - a.rank);
+    // the leader comes first even when another finalist also stands at Rank 10
+    const ranks = [...s.players].sort((a, b) => Number(b.id === s.winner) - Number(a.id === s.winner) || b.rank - a.rank);
+    // last place counts first, the leader last, and then comes the crown
+    const at = (i: number) => STANDINGS.from + (ranks.length - 1 - i) * STANDINGS.gap;
+    this.modal.style.setProperty('--count', `${STANDINGS.count}s`);
+    this.modal.style.setProperty('--crown', `${at(0) + STANDINGS.count + 0.2}s`);
     this.modal.innerHTML = `
       <div class="modal-card">
         <div class="result">
-        <figure class="hero-splash"><img alt="" src="${heroUrl(this.view.heroes[w.id])}" /></figure>
+        <div class="leader"><i class="rays"></i><figure class="hero-splash"><img alt="" src="${heroUrl(this.view.heroes[w.id])}" /></figure><i class="ring"></i><strong class="crown" aria-hidden="true">Team Leader</strong></div>
         <div>
         <p class="kicker">${youWon ? 'The HOC has decided' : 'Breaking news'}</p>
         <h2>${youWon ? 'You are the new Team Leader!' : `${esc(w.name)} becomes Team Leader`}</h2>
         <ol class="standings">${ranks
-          .map((p) => `<li class="${p.id === s.winner ? 'winner' : ''}"><img alt="" src="${heroUrl(this.view.heroes[p.id])}" /><span>${esc(p.name)}</span><b>Rank ${p.rank}</b></li>`)
+          .map((p, i) => `<li class="${p.id === s.winner ? 'winner' : ''}" style="--at:${at(i).toFixed(2)}s;--rank:${p.rank}"><img alt="" src="${heroUrl(this.view.heroes[p.id])}" /><span>${esc(p.name)}</span><b><span class="real">Rank ${p.rank}</span><i class="count" aria-hidden="true"></i></b><i class="steps"></i></li>`)
           .join('')}</ol>
         <p class="hint">${s.turn} turns played. Difficulty: ${DIFFICULTY[this.difficulty].label}.</p>
         <button type="button" class="primary big" id="again-btn" data-default>Play again</button>
@@ -717,9 +730,9 @@ export class Hud {
     const was = this.totals;
     this.totals = { hero, villain, winning };
     if (was && !this.calm) {
-      if (hero !== was.hero) this.beats.hero = { delta: hero - was.hero, at: now };
-      if (villain !== was.villain) this.beats.villain = { delta: villain - was.villain, at: now };
-      if (winning !== was.winning) this.beats.lead = { delta: 0, at: now };
+      if (hero !== was.hero) this.beats.hero = { delta: hero - was.hero, at: now, from: this.counted('hero', was.hero, now) };
+      if (villain !== was.villain) this.beats.villain = { delta: villain - was.villain, at: now, from: this.counted('villain', was.villain, now) };
+      if (winning !== was.winning) this.beats.lead = { delta: 0, at: now, from: 0 };
     }
     const play = (el: Element, at: number, frames: Keyframe[], duration: number) => {
       if (now - at < duration) el.animate(frames, { duration, easing: 'ease-out', fill: 'forwards' }).currentTime = now - at;
@@ -728,7 +741,29 @@ export class Hud {
       const beat = this.beats[side];
       if (!beat || now - beat.at >= BEAT_MS) continue;
       const box = this.combat.querySelector(`.side.${side}`)!;
-      play(box.querySelector('strong')!, beat.at, [{ scale: 1 }, { scale: 1.55, offset: 0.2 }, { scale: 0.92, offset: 0.55 }, { scale: 1 }], 420);
+      const total = box.querySelector('strong')!;
+      let shown: Element = total;
+      if (now - beat.at < COUNT_MS) {
+        // the real total stays in the page for readers; a stand-in does the counting
+        const roll = document.createElement('strong');
+        roll.setAttribute('aria-hidden', 'true');
+        total.after(roll);
+        total.classList.add('counted');
+        shown = roll;
+        const end = side === 'hero' ? hero : villain;
+        const tick = () => {
+          const t = performance.now();
+          if (!roll.isConnected) return;
+          if (t - beat.at >= COUNT_MS) {
+            roll.textContent = String(end);
+            return;
+          }
+          roll.textContent = String(this.counted(side, end, t));
+          requestAnimationFrame(tick);
+        };
+        tick();
+      }
+      play(shown, beat.at, [{ scale: 1 }, { scale: 1.55, offset: 0.2 }, { scale: 0.92, offset: 0.55 }, { scale: 1 }], 420);
       const chip = document.createElement('i');
       chip.className = 'beat';
       chip.setAttribute('aria-hidden', 'true'); // the total itself is announced
@@ -738,6 +773,13 @@ export class Hud {
     }
     const lead = this.beats.lead;
     if (lead) play(this.combat.querySelector('.vs span')!, lead.at, [{ scale: 2.2, rotate: '-12deg', opacity: 0 }, { scale: 0.9, opacity: 1, offset: 0.5 }, { scale: 1 }], 360);
+  }
+
+  /** The number on show for one side at this moment: `total` unless it is still counting. */
+  private counted(side: 'hero' | 'villain', total: number, now: number): number {
+    const b = this.beats[side];
+    const k = b ? Math.min(1, (now - b.at) / COUNT_MS) : 1;
+    return b && k < 1 ? Math.round(b.from + (total - b.from) * (1 - (1 - k) ** 2)) : total;
   }
 
   private button(a: Action, s: GameState, opts: { primary?: boolean; isDefault?: boolean; label?: string } = {}): HTMLButtonElement {

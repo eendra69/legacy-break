@@ -83,12 +83,51 @@ void main() {
   #include <colorspace_fragment>
 }`;
 
+/**
+ * A card lands: its own outline runs outward over the mat in white, colour and ink. uJag turns
+ * the line into a jumping electric zigzag. The plane is EDGE_PLANE card widths in size.
+ */
+export const EDGE_PLANE = { w: 2.4, d: 2.8 };
+const EDGE_FRAG = /* glsl */ `
+uniform float uT; uniform float uTime; uniform float uJag; uniform vec3 uColor; varying vec2 vUv;
+float hash(float n) { return fract(sin(n * 91.7) * 4375.85); }
+void main() {
+  vec2 p = (vUv - 0.5) * vec2(${EDGE_PLANE.w.toFixed(1)}, ${EDGE_PLANE.d.toFixed(1)});
+  vec2 q = abs(p) - vec2(0.44, 0.64);
+  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.06;
+  if (d < 0.0) discard;
+  float along = (p.x * sign(p.y + 1e-4) - p.y * sign(p.x + 1e-4)) * 7.0;
+  float cell = floor(along) + floor(uTime * 16.0) * 7.0;
+  float zig = mix(hash(cell), hash(cell + 1.0), fract(along)) - 0.5;
+  float grow = 1.0 - pow(1.0 - uT, 3.0);
+  float s = abs(d + zig * uJag * 0.26 - grow * 0.5) / (0.105 * (1.0 - uT * 0.75));
+  float glow = step(d, 0.09) * (1.0 - step(0.45, uT));
+  if (s > 1.0 && glow < 0.5) discard;
+  vec3 c = s < 0.36 ? vec3(1.0) : (s < 0.76 || s > 1.0 ? uColor : vec3(0.006, 0.01, 0.022));
+  gl_FragColor = vec4(c, 1.0 - smoothstep(0.7, 1.0, uT));
+  #include <colorspace_fragment>
+}`;
+
+/** One sword stroke across a card: white core, yellow, ink; it draws along x and then thins out. */
+const CUT_FRAG = /* glsl */ `
+uniform float uT; varying vec2 vUv;
+void main() {
+  if (vUv.x > smoothstep(0.0, 0.3, uT) * 1.02) discard;
+  float w = pow(max(0.0001, sin(3.14159 * clamp(vUv.x, 0.0, 1.0))), 0.6) * (1.0 - smoothstep(0.35, 1.0, uT));
+  float s = abs(vUv.y * 2.0 - 1.0) / max(w, 0.001);
+  if (s > 1.0) discard;
+  gl_FragColor = vec4(s < 0.45 ? vec3(1.0) : (s < 0.72 ? vec3(1.0, 0.62, 0.04) : vec3(0.006, 0.01, 0.022)), 1.0);
+  #include <colorspace_fragment>
+}`;
+
 const SOURCES = {
   crack: [CRACK_VERT, CRACK_FRAG],
   flame: [FLAME_VERT, FLAME_FRAG],
   curtain: [UV_VERT, CURTAIN_FRAG],
   rays: [UV_VERT, RAYS_FRAG],
   bolt: [UV_VERT, BOLT_FRAG],
+  edge: [UV_VERT, EDGE_FRAG],
+  cut: [UV_VERT, CUT_FRAG],
 } as const;
 
 export type ComicShader = keyof typeof SOURCES;
@@ -98,7 +137,7 @@ export function comicMaterial(kind: ComicShader): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader,
     fragmentShader,
-    uniforms: { uT: { value: 0 }, uTime: { value: 0 } },
+    uniforms: { uT: { value: 0 }, uTime: { value: 0 }, uJag: { value: 0 }, uColor: { value: new THREE.Color('#ffffff') } },
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
