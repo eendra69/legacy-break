@@ -187,6 +187,13 @@
   color: #ffd766;
 }
 
+/* its text is light, so the opened list needs a dark ground */
+body:not([data-layout="wide"]) #log.open #log-list {
+  background: linear-gradient(180deg, #1b4a9c, #0c2a63);
+  border: 2px solid var(--ink-line);
+  border-radius: 12px;
+}
+
 /* ---------------------------------------------------------------- hand */
 
 .hand-card {

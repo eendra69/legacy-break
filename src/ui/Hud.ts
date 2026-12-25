@@ -1013,7 +1013,14 @@ export class Hud {
       const mw = Math.min(300, window.innerWidth - 16);
       this.menu.style.width = `${mw}px`;
       this.menu.style.left = `${Math.max(8, Math.min(window.innerWidth - mw - 8, r.left + r.width / 2 - mw / 2))}px`;
-      const bottom = window.innerHeight - r.bottom + r.height * LIFT + 18;
+      const short = document.body.dataset.layout === 'short';
+      if (short) {
+        // no height above the hand on a phone: the menu stands beside the card
+        const half = (r.width / 2) * 1.6 + 8;
+        const mid = r.left + r.width / 2;
+        this.menu.style.left = `${mid + half + mw + 8 <= window.innerWidth ? mid + half : Math.max(8, mid - half - mw)}px`;
+      }
+      const bottom = short ? 8 : window.innerHeight - r.bottom + r.height * LIFT + 18;
       this.menu.style.bottom = `${bottom}px`;
       this.menu.style.maxHeight = `${window.innerHeight - bottom - 8}px`; // a long menu scrolls instead of leaving the screen
     }

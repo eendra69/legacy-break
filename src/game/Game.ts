@@ -18,6 +18,7 @@ import { Coach } from '../ui/Coach';
 import { Hud } from '../ui/Hud';
 import { Menu } from '../ui/Menu';
 import { layoutFor } from '../ui/layout';
+import { Turn } from '../ui/Turn';
 import { Versus, type Fighter } from '../ui/Versus';
 import { TableScene, VIEW_BOUNDS } from '../view/TableScene';
 
@@ -54,6 +55,8 @@ export class Game {
   private botDelay = params.has('fast') ? 30 : 700;
   private paused = false;
   private readonly versus = new Versus(document.querySelector<HTMLElement>('#ui')!);
+  /** A phone held upright stops the match until it is sideways again. */
+  private readonly turn: Turn;
   /** Finalists whose first duel with Colonel Rift has had its panels. */
   private readonly dueled = new Set<number>();
   /** The middle of the fight, where the camera leans in. */
@@ -77,6 +80,10 @@ export class Game {
   private readonly onClick = (e: Event) => {
     const b = (e.target as HTMLElement).closest?.('button');
     if (b && !b.disabled) this.audio.play(b.classList.contains('hand-card') ? 'card' : 'tick');
+  };
+  /** Turning a phone over swaps the notch side without changing the size of the page. */
+  private readonly onTurned = () => {
+    this.framed = '';
   };
   private readonly onHidden = () => {
     if (document.hidden && this.state && this.state.phase !== 'gameOver') this.openMenu();
@@ -127,6 +134,7 @@ export class Game {
     this.table.onSound = (name) => this.audio.play(name);
     document.addEventListener('click', this.onClick, true);
     document.addEventListener('visibilitychange', this.onHidden);
+    window.addEventListener('orientationchange', this.onTurned);
     canvas.addEventListener('pointermove', (e) => this.onPointer(e, false));
     canvas.addEventListener('click', (e) => (this.table.isOpening ? this.table.skipOpening() : this.onPointer(e, true)));
     new CardPeek({
@@ -139,6 +147,11 @@ export class Game {
     });
     this.calmQuery.addEventListener('change', this.applySettings);
     this.applySettings();
+    this.turn = new Turn((upright) => {
+      this.audio.setHushed(upright || this.menu.isOpen);
+      if (upright) this.clearTimer();
+      else if (!this.waiting) this.schedule();
+    });
     resizeRenderer(this.renderer, this.camera, 2);
     this.frameCamera();
     this.table.vfx.warm(this.renderer, this.scene, this.camera);
@@ -164,8 +177,10 @@ export class Game {
   dispose(): void {
     this.loop.stop();
     this.clearTimer();
+    this.turn.dispose();
     this.calmQuery.removeEventListener('change', this.applySettings);
     document.removeEventListener('visibilitychange', this.onHidden);
+    window.removeEventListener('orientationchange', this.onTurned);
     document.removeEventListener('click', this.onClick, true);
     this.audio.dispose();
     this.table.dispose();
@@ -224,6 +239,8 @@ export class Game {
     if (!lesson && asked !== 'pause' && !document.hidden && this.showy) {
       this.waiting = 'deal';
       this.clearTimer(); // a match that is being replaced stands still behind the panels
+      await this.turn.sideways();
+      if (deal !== this.dealing) return;
       await this.versus.play('intro', state.players.map((p) => this.fighter(p.id, p.name)), 1 / PACE[this.settings.speed].motion);
       if (deal !== this.dealing) return;
     }
@@ -280,7 +297,7 @@ export class Game {
   }
 
   private get halted(): boolean {
-    return this.paused || this.menu.isOpen || this.versus.isOpen;
+    return this.paused || this.menu.isOpen || this.versus.isOpen || this.turn.upright;
   }
 
   private quitToTitle(): void {
@@ -443,13 +460,16 @@ export class Game {
     if (!w || !h || this.framed === `${w}x${h}`) return;
     this.framed = `${w}x${h}`;
     const { id, card, inset } = layoutFor(w, h);
+    const css = getComputedStyle(document.documentElement); // the notch takes room from the side columns
+    inset.left += parseFloat(css.getPropertyValue('--safe-l')) || 0;
+    inset.right += parseFloat(css.getPropertyValue('--safe-r')) || 0;
     document.body.dataset.layout = id;
     document.body.style.setProperty('--card-w', `${card}px`);
     const portrait = id === 'portrait';
     if (this.table.setPortrait(portrait) && this.state) this.table.sync(this.state, null);
 
     const b = portrait ? VIEW_BOUNDS.portrait : VIEW_BOUNDS.table;
-    const freeW = w - inset.side * 2;
+    const freeW = w - inset.left - inset.right;
     const freeH = h - inset.top - inset.bottom;
     const dir = new THREE.Vector3(0, 0.86, 0.51).normalize();
     const corner = new THREE.Vector3();
@@ -484,7 +504,7 @@ export class Game {
     }
     fits(far);
     // slide the picture so the table sits in the middle of the free space
-    const dx = (box.left + box.right) / 2 - w / 2;
+    const dx = (box.left + box.right) / 2 - (inset.left + freeW / 2);
     const dy = (box.top + box.bottom) / 2 - (inset.top + freeH / 2);
     this.camera.setViewOffset(w, h, dx, dy, w, h);
     this.table.setViewDistance(far);

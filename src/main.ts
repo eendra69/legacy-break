@@ -6,6 +6,7 @@ import './styles.css';
 import './premium.css';
 import './versus.css';
 import './result.css';
+import './phone.css';
 import { loadRemainingArt, wantArt } from './view/cardArt';
 import { HEROES, heroKey } from './view/heroes';
 import { boot as screen } from './ui/bootScreen';

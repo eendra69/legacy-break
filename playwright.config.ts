@@ -43,7 +43,7 @@ export default defineConfig({
       // Safari-specific behavior on a real device.
       name: 'mobile-chrome',
       use: {
-        ...devices['iPhone 13'],
+        ...devices['iPhone 13 landscape'], // phones are only played sideways
         defaultBrowserType: 'chromium',
         channel: 'chromium',
       },

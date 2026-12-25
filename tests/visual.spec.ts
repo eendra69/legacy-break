@@ -36,6 +36,45 @@ async function skipIntro(page: Page): Promise<void> {
   await page.locator('#game-canvas').click({ position: { x: width / 2, y: height / 2 } });
 }
 
+/** Phones refuse to play upright, so upright shapes are for narrow windows and tablets only. */
+const blocked = (page: Page, width: number, height: number) => page.evaluate(([w, h]) => matchMedia('(pointer: coarse)').matches && w < 600 && w < h, [width, height]);
+
+test('a phone held upright asks to be turned and holds the match, a tablet does not', async ({ page }, info) => {
+  test.skip(info.project.name !== 'mobile-chrome', 'touch screens only');
+  const errors = watchErrors(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/?seed=2'); // a rival takes the first turn
+  await expect(page.locator('#turn')).toBeVisible();
+  await expect(page.locator('#boot')).toHaveCount(0);
+  await expect(page.locator('#start-btn')).toBeAttached();
+  expect(await page.locator('#turn').evaluate((t) => t.contains(document.elementFromPoint(innerWidth / 2, innerHeight - 40)))).toBe(true);
+  expect(await page.locator('#app').evaluate((a: HTMLElement) => a.inert)).toBe(true);
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(page.locator('#turn')).toBeHidden();
+  await page.locator('#start-btn').click();
+  await skipIntro(page);
+  await expect(page.locator('.hand-card')).toHaveCount(9);
+  const moves = () => page.evaluate(() => document.querySelector('#log-list')!.textContent!.length);
+  // upright again in the middle of a rival's turn: nobody moves
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('#turn')).toBeVisible();
+  const before = await moves();
+  await page.waitForTimeout(2200);
+  expect(await moves()).toBe(before);
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(page.locator('#turn')).toBeHidden();
+  await expect.poll(moves).not.toBe(before); // and on it goes
+  // an open pause menu neither covers the notice nor closes with it
+  await page.locator('#menu-btn').click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('#menu')).toBeHidden();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(page.locator('#menu')).toBeVisible();
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await expect(page.locator('#turn')).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
 test('title renders the 3D table and starting a match deals a hand', async ({ page }, info) => {
   const errors = watchErrors(page);
   await page.goto('/?seed=7');
@@ -657,6 +696,7 @@ test('every player chip shows combat strength, and opening it lists the parts ov
     await h.setState('combat');
   });
   for (const [width, height] of [[1440, 900], [1024, 768], [844, 390], [390, 844], [320, 568]]) {
+    if (await blocked(page, width, height)) continue;
     await page.setViewportSize({ width, height });
     await page.mouse.move(width / 2, height - 2);
     const might = page.locator('.chip .might');
@@ -753,6 +793,7 @@ test('with 4 players no seat is hidden behind the HUD, on any screen shape', asy
     [390, 844, 'portrait'],
     [844, 390, 'short'],
   ] as const) {
+    if (await blocked(page, width, height)) continue;
     await page.setViewportSize({ width, height });
     await expect(page.locator('body')).toHaveAttribute('data-layout', layout);
     for (const state of ['main', 'combat']) {
@@ -839,7 +880,8 @@ test('the loading screen gives way to the title, and a browser without WebGL get
 test('small screens cut off no name, total or instruction', async ({ page }) => {
   await page.goto('/?seed=5');
   await page.waitForFunction(() => !!window.__THREE_GAME_TEST_HOOKS__);
-  for (const [width, height] of [[320, 568], [360, 640], [667, 375]]) {
+  for (const [width, height] of [[320, 568], [360, 640], [667, 375], [740, 300]]) {
+    if (await blocked(page, width, height)) continue;
     await page.setViewportSize({ width, height });
     await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.setState('title'));
     for (const id of ['#difficulty', '#start-btn', '#tutorial-btn', '#settings-btn']) {

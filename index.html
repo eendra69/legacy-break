@@ -23,7 +23,25 @@
       #boot-bar { width: min(300px, 70vw); height: 16px; border: 3px solid #101828; border-radius: 9px; background: #0a1f4a; overflow: hidden; }
       #boot-bar i { display: block; height: 100%; width: 100%; background: #ffc629; transform: scaleX(0); transform-origin: left; transition: transform 0.2s; }
       #boot.failed #boot-bar { display: none; }
+      #boot.failed { z-index: 120; }
+      /* phones are played sideways; the same query is in src/ui/Turn.ts */
+      #turn { display: none; }
+      @media (pointer: coarse) and (orientation: portrait) and (max-width: 599px) {
+        #turn { position: fixed; inset: 0; z-index: 110; display: grid; place-content: center; justify-items: center; gap: 16px; padding: 24px;
+          background: radial-gradient(circle at 50% 40%, #2f7fe6, #0b2a66); color: #fff; font: 700 18px/1.4 "Comic Neue", "Segoe UI", sans-serif; text-align: center; }
+        #menu { visibility: hidden; }
+        #menu::backdrop { display: none; }
+      }
+      #turn b { font: 400 clamp(34px, 11vw, 52px)/1 "Bangers", Impact, sans-serif; color: #ffc629; text-shadow: 3px 4px 0 #101828; }
+      #turn p { margin: 0; max-width: 30ch; }
+      #turn small { max-width: 32ch; font-size: 15px; color: #d6e6ff; }
+      #turn svg { width: 132px; height: 132px; animation: turn-phone 2.6s ease-in-out infinite; }
+      #turn-btn:not([hidden]) { min-height: 52px; padding: 10px 26px; font: 400 22px/1 "Bangers", Impact, sans-serif; letter-spacing: 0.04em;
+        color: #101828; background: #ffc629; border: 3px solid #101828; border-radius: 12px; box-shadow: 0 5px 0 #101828; }
+      @keyframes turn-phone { 0%, 20% { transform: none; } 55%, 85% { transform: rotate(-90deg); } 100% { transform: none; } }
+      @media (prefers-reduced-motion: reduce) { #turn svg { animation: none; transform: rotate(-90deg); } }
     </style>
+    <noscript><style>#turn { display: none !important; }</style></noscript>
   </head>
   <body>
     <div id="boot" role="status">
@@ -31,6 +49,13 @@
       <div id="boot-bar"><i></i></div>
       <p id="boot-text">Printing the cards…</p>
       <noscript><p>This game needs JavaScript. Please turn it on and reload.</p></noscript>
+    </div>
+    <div id="turn" role="alert">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><rect x="18" y="5" width="28" height="54" rx="6" fill="#fff" stroke="#101828" stroke-width="3.5"/><rect x="22" y="12" width="20" height="38" fill="#2f8ff0" stroke="#101828" stroke-width="2"/><path d="m32 21 3.2 6.6 7.2 1-5.2 5 1.2 7.2-6.4-3.4-6.4 3.4 1.2-7.2-5.2-5 7.2-1z" fill="#ffc629" stroke="#101828" stroke-width="1.8"/><circle cx="32" cy="54.5" r="1.8" fill="#101828"/></svg>
+      <b>Turn your phone sideways</b>
+      <p>Legacy Break is played in landscape. Your match waits here.</p>
+      <button type="button" id="turn-btn" hidden>Turn the screen</button>
+      <small>Nothing happens when you turn it? Switch off the rotation lock on your phone.</small>
     </div>
     <main id="app">
       <canvas id="game-canvas" aria-label="Legacy Break game table"></canvas>
